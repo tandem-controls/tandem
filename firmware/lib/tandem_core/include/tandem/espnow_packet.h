@@ -59,15 +59,25 @@ constexpr uint16_t espnow_seq_delta(uint16_t prev_seq, uint16_t next_seq) noexce
   return static_cast<uint16_t>(next_seq - prev_seq);
 }
 
-/// Lightweight RX sequence tracker for drop-rate and out-of-order diagnostics.
+/// Sequence classification returned by `EspNowLinkStats::record_seq()`.
+enum class EspNowSeqStatus : uint8_t {
+  Fresh = 0,
+  Duplicate = 1,
+  OutOfOrder = 2,
+};
+
+/// Lightweight RX sequence tracker for drop-rate, duplicate, and out-of-order diagnostics.
 struct EspNowLinkStats {
   uint32_t rx_packets{0};
   uint32_t dropped_packets{0};
-  uint32_t out_of_order_or_dup{0};
+  uint32_t dup_packets{0};
+  uint32_t out_of_order_packets{0};
   uint16_t last_seq{0};
   bool has_rx{false};
 
-  void record_seq(uint16_t seq) noexcept;
+  EspNowSeqStatus record_seq(uint16_t seq) noexcept;
+  /// Clears sequence tracking state while preserving accumulated counters (e.g. after link timeout).
+  void reset_sequence() noexcept;
   void reset() noexcept;
 };
 

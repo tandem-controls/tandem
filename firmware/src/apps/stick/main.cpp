@@ -16,6 +16,7 @@
 #include "tandem_hal/boot_button.h"
 #include "tandem_hal/config_nvs.h"
 #include "tandem_hal/input_scanner.h"
+#include "tandem_hal/system_info.h"
 #include "transport_ble_config.h"
 #include "transport_ble_hid.h"
 #include "transport_espnow_tx.h"
@@ -489,12 +490,33 @@ void print_status(uint32_t now_ms) noexcept {
   if (g_transport != nullptr) {
     g_transport->format_stats(stats, sizeof(stats));
   }
-  Serial.printf("[%lu ms] mode=%s stick=%c in=%s heap=%lu %s | raw=[%ld,%ld,%ld,%ld] out=[%d,%d,%d,%d] btns=0x%08lX hat=%u\n",
-                static_cast<unsigned long>(now_ms), tandem::stick::mode_name(g_mode), (g_stick_id == tandem::StickId::Left) ? 'L' : 'R',
-                g_synthetic_enabled ? "SYNTH" : "LIVE", static_cast<unsigned long>(ESP.getFreeHeap()), stats, static_cast<long>(g_last_raw.axes[0]),
-                static_cast<long>(g_last_raw.axes[1]), static_cast<long>(g_last_raw.axes[2]), static_cast<long>(g_last_raw.axes[3]),
-                static_cast<int>(g_last_state.axes[0]), static_cast<int>(g_last_state.axes[1]), static_cast<int>(g_last_state.axes[2]),
-                static_cast<int>(g_last_state.axes[3]), static_cast<unsigned long>(g_last_state.buttons), static_cast<unsigned>(g_last_state.hat));
+
+  size_t axis_count = 4U;
+  for (size_t i = 4U; i < tandem::kMaxAxes; ++i) {
+    if (g_input_config.axes[i].enabled) {
+      axis_count = i + 1U;
+    }
+  }
+
+  char raw_buf[96]{};
+  char out_buf[96]{};
+  size_t raw_pos = 0;
+  size_t out_pos = 0;
+  for (size_t i = 0; i < axis_count; ++i) {
+    const int rw = std::snprintf(raw_buf + raw_pos, sizeof(raw_buf) - raw_pos, "%s%ld", (i == 0U) ? "" : ",", static_cast<long>(g_last_raw.axes[i]));
+    if (rw > 0 && static_cast<size_t>(rw) < sizeof(raw_buf) - raw_pos) {
+      raw_pos += static_cast<size_t>(rw);
+    }
+    const int ow = std::snprintf(out_buf + out_pos, sizeof(out_buf) - out_pos, "%s%d", (i == 0U) ? "" : ",", static_cast<int>(g_last_state.axes[i]));
+    if (ow > 0 && static_cast<size_t>(ow) < sizeof(out_buf) - out_pos) {
+      out_pos += static_cast<size_t>(ow);
+    }
+  }
+
+  Serial.printf("[%lu ms] mode=%s stick=%c in=%s heap=%lu %s | raw=[%s] out=[%s] btns=0x%08lX hat=%u\n", static_cast<unsigned long>(now_ms),
+                tandem::stick::mode_name(g_mode), (g_stick_id == tandem::StickId::Left) ? 'L' : 'R', g_synthetic_enabled ? "SYNTH" : "LIVE",
+                static_cast<unsigned long>(ESP.getFreeHeap()), stats, raw_buf, out_buf, static_cast<unsigned long>(g_last_state.buttons),
+                static_cast<unsigned>(g_last_state.hat));
 }
 
 }  // namespace
@@ -531,6 +553,11 @@ void setup() {
   tandem::stick::UsbHidTransport::configure_usb_identity();
 #endif
 
+#if !TANDEM_CAP_NATIVE_USB
+  // Enable interrupt-driven UART TX ring buffer before Serial.begin() so long status/live
+  // prints do not block loop() once the 128-byte hardware TX FIFO fills.
+  Serial.setTxBufferSize(1024);
+#endif
   Serial.begin(115200);
 #if TANDEM_CAP_NATIVE_USB
 #if !ARDUINO_USB_CDC_ON_BOOT
@@ -550,6 +577,7 @@ void setup() {
   Serial.println();
   Serial.println("=== T.A.N.D.E.M. Unified Stick Firmware ===");
   Serial.printf("Board      : %s\n", tandem::board::kBoardName);
+  Serial.printf("Firmware   : v%s (%s) | reset=%s\n", tandem::core_version(), tandem::core_git_commit(), tandem::hal::reset_reason_name());
   Serial.printf("Caps       : USB=%d BLE=%d ESP-NOW=%d\n", tandem::board::kHasNativeUsb ? 1 : 0, tandem::board::kHasBle ? 1 : 0,
                 tandem::board::kHasEspNow ? 1 : 0);
   Serial.printf("Mode       : %s (%s)\n", tandem::stick::mode_name(g_mode), ok ? "ok" : "FAILED");
@@ -566,6 +594,11 @@ void setup() {
   g_last_status_ms = millis();
   g_last_led_ms = g_last_status_ms;
   g_rate_window_ms = g_last_status_ms;
+#if TANDEM_CAP_NATIVE_USB
+  // Bound USB CDC TX blocking to 20 ms so multi-packet @TANDEM JSON responses flush cleanly
+  // without stalling loop() for the 250 ms default if a host stops reading.
+  Serial.setTxTimeoutMs(20);
+#endif
 }
 
 void loop() {
