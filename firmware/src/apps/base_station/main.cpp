@@ -382,6 +382,9 @@ void setup() {
   g_last_status_ms = now_ms;
   g_last_led_ms = now_ms;
   g_rate_window_ms = now_ms;
+  // Bound USB CDC TX blocking to 20 ms so multi-packet @TANDEM JSON responses flush cleanly
+  // without stalling loop() for the 250 ms default if a host stops reading.
+  Serial.setTxTimeoutMs(20);
 }
 
 void loop() {

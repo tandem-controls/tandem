@@ -553,6 +553,11 @@ void setup() {
   tandem::stick::UsbHidTransport::configure_usb_identity();
 #endif
 
+#if !TANDEM_CAP_NATIVE_USB
+  // Enable interrupt-driven UART TX ring buffer before Serial.begin() so long status/live
+  // prints do not block loop() once the 128-byte hardware TX FIFO fills.
+  Serial.setTxBufferSize(1024);
+#endif
   Serial.begin(115200);
 #if TANDEM_CAP_NATIVE_USB
 #if !ARDUINO_USB_CDC_ON_BOOT
@@ -589,6 +594,11 @@ void setup() {
   g_last_status_ms = millis();
   g_last_led_ms = g_last_status_ms;
   g_rate_window_ms = g_last_status_ms;
+#if TANDEM_CAP_NATIVE_USB
+  // Bound USB CDC TX blocking to 20 ms so multi-packet @TANDEM JSON responses flush cleanly
+  // without stalling loop() for the 250 ms default if a host stops reading.
+  Serial.setTxTimeoutMs(20);
+#endif
 }
 
 void loop() {
