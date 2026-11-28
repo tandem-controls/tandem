@@ -1827,6 +1827,7 @@
     const nextMode = els.selStickMode.value;
     const prevMode = state.caps?.mode;
     const expectBleClose = transport === bleTransport && nextMode !== "BLE_CFG";
+    const rebootMsg = `Stick saved ${nextMode} and is rebooting to release BLE. Reconnect once ready.`;
     if (expectBleClose) {
       state.expectedDisconnectNotice = `Stick saved ${nextMode} and switched modes (BLE Config session closed).`;
     }
@@ -1844,10 +1845,22 @@
         showToast(msg, "warn");
         return;
       }
+      if (res.reboot && transport === webHidTransport) {
+        state.expectedDisconnectNotice = rebootMsg;
+        showToast(rebootMsg, "warn");
+        return;
+      }
       state.expectedDisconnectNotice = "";
       if (state.caps) {
         state.caps.mode = res.mode || nextMode;
         updateIdentityBadges(state.caps);
+      }
+      if (res.reboot && transport === serialTransport && state.liveStreaming) {
+        setTimeout(() => {
+          if (transport === serialTransport && state.connected) {
+            transport.sendCommand("live on", "live").catch(() => {});
+          }
+        }, 600);
       }
       showToast(`Transport mode saved (${res.mode || nextMode}).`, "ok");
     } catch (err) {

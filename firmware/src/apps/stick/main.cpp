@@ -190,6 +190,14 @@ void emit_unsolicited_caps_if_streaming() noexcept {
   }
 }
 
+constexpr bool is_ble_mode(StickTransportMode mode) noexcept {
+  return mode == StickTransportMode::BleHid || mode == StickTransportMode::BleConfig;
+}
+
+bool mode_switch_requires_reboot(StickTransportMode target) noexcept {
+  return target != g_mode && is_ble_mode(g_mode) && g_transport != nullptr && g_transport->is_active();
+}
+
 void switch_transport_mode(StickTransportMode target, bool persist = true) noexcept {
   if (!tandem::stick::is_mode_supported(target)) {
     Serial.printf("[stick] ERROR: mode %s is not supported on %s\n", tandem::stick::mode_name(target), tandem::board::kBoardName);
@@ -200,9 +208,25 @@ void switch_transport_mode(StickTransportMode target, bool persist = true) noexc
     Serial.printf("[stick] already in mode %s\n", tandem::stick::mode_name(g_mode));
     return;
   }
-  // Strict mutual exclusion: tear down the current transport (including BLE/Wi-Fi radio)
-  // before initializing the next transport. Note: BLE init/deinit blocks ~100-500 ms, so
-  // mode switches must only be triggered by explicit user actions, never automatically.
+  // Arduino-ESP32 3.3.12's BLEDevice::deinit(false) leaks ~4-15 KB per cycle (BLEServer has no
+  // destructor to free its BLEService/BLECharacteristic/BLEDescriptor tree, and ~BLEService() is
+  // private) and leaves static Bluedroid security state behind. When leaving an active BLE mode,
+  // persist the target mode to NVS and reboot (~300 ms) so the next transport starts with a clean
+  // heap and radio state instead of relying on fragile library-internal delete workarounds.
+  if (mode_switch_requires_reboot(target)) {
+    g_device_settings.transport_mode = target;
+    if (persist && !tandem::hal::save_device_settings(g_device_settings)) {
+      Serial.println("[stick] ERROR: failed to save target mode to NVS before reboot");
+      return;
+    }
+    Serial.printf("[stick] mode -> %s (rebooting to release BLE stack...)\n", tandem::stick::mode_name(target));
+    Serial.flush();
+    g_transport->stop();
+    delay(20);
+    ESP.restart();
+  }
+  // Strict mutual exclusion for non-BLE -> target transitions: tear down the current transport
+  // before initializing the next transport.
   if (g_transport != nullptr) {
     g_transport->stop();
   }
@@ -355,12 +379,13 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
     const bool dev_reset_ok = tandem::hal::reset_device_settings();
     set_stick_role(defaults.stick_id, false);
     if (g_mode != defaults.transport_mode && ch != ConfigChannel::Ble) {
-      const uint32_t delay_ms = (ch == ConfigChannel::WebHid) ? 50U : 0U;
+      reboot_required = mode_switch_requires_reboot(defaults.transport_mode);
+      const uint32_t delay_ms = (ch == ConfigChannel::WebHid || reboot_required) ? 50U : 0U;
       schedule_mode_switch(defaults.transport_mode, false, delay_ms);
     }
     return cfg_reset_ok && dev_reset_ok;
   };
-  cbs.on_set_transport_mode = [](void* ctx, StickTransportMode mode) -> bool {
+  cbs.on_set_transport_mode = [](void* ctx, StickTransportMode mode, bool& reboot_required) -> bool {
     const auto ch = (ctx != nullptr) ? static_cast<const CallbackContext*>(ctx)->channel : ConfigChannel::Serial;
     if (!tandem::stick::is_mode_supported(mode)) {
       return false;
@@ -371,11 +396,12 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
       return false;
     }
     g_device_settings = next;
+    reboot_required = mode_switch_requires_reboot(mode);
     if (mode != g_mode) {
       uint32_t delay_ms = 0U;
       if (ch == ConfigChannel::Ble) {
         delay_ms = 250U;
-      } else if (ch == ConfigChannel::WebHid) {
+      } else if (ch == ConfigChannel::WebHid || reboot_required) {
         delay_ms = 50U;
       }
       schedule_mode_switch(mode, false, delay_ms);
