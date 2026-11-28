@@ -98,7 +98,7 @@ Tandem Controls enforces **strictly mutually exclusive wireless stacks** — swi
 | Trigger | Action | Notes |
 | :--- | :--- | :--- |
 | **`BOOT` short press** (`< 1 s`) or **`t`** | Toggle **`LIVE` <-> `SYNTHETIC`** | `SYNTHETIC` drives sweeping test axes, buttons, and hat |
-| **`BOOT` long press** (`>= 1 s`) or **`m`** | Cycle to **next supported transport mode** | Skips modes unsupported by the active board |
+| **`BOOT` long press** (`>= 1 s`) or **`m`** | Cycle to **next supported transport mode** | Persists to NVS; skips unsupported modes and reboots when leaving a BLE mode |
 | Serial **`1`** | Switch to **`USB_HID`** | Native USB boards only (`ESP32-S2`, `ESP32-S3`) |
 | Serial **`2`** | Switch to **`BLE_HID`** | BLE boards only (`ESP32-WROOM`, `ESP32-S3`) |
 | Serial **`3`** | Switch to **`ESPNOW_TX`** | All stick targets |

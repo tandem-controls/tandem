@@ -277,6 +277,7 @@ void test_stick_mode_and_role_commands() {
     StickId last_id{StickId::Left};
     int mode_calls{0};
     int role_calls{0};
+    bool force_reboot{false};
   } hook;
 
   DeviceCapabilities caps{};
@@ -288,10 +289,11 @@ void test_stick_mode_and_role_commands() {
   StickInputConfig cfg{};
   ConfigCallbacks cbs{};
   cbs.ctx = &hook;
-  cbs.on_set_transport_mode = [](void* ctx, StickTransportMode mode) -> bool {
+  cbs.on_set_transport_mode = [](void* ctx, StickTransportMode mode, bool& reboot_required) -> bool {
     auto* st = static_cast<HookState*>(ctx);
     st->last_mode = mode;
     st->mode_calls++;
+    reboot_required = st->force_reboot;
     return true;
   };
   cbs.on_set_stick_id = [](void* ctx, StickId id) -> bool {
@@ -309,10 +311,17 @@ void test_stick_mode_and_role_commands() {
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(StickTransportMode::EspNowTx), static_cast<uint8_t>(hook.last_mode));
   TEST_ASSERT_EQUAL_INT(1, hook.mode_calls);
 
+  // Stick mode switch that tears down BLE reports reboot=true.
+  hook.force_reboot = true;
+  TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM mode usb_hid", caps, cfg, cbs, out, sizeof(out)));
+  TEST_ASSERT_NOT_NULL(std::strstr(out, "\"cmd\":\"mode\",\"ok\":true,\"mode\":\"USB_HID\",\"reboot\":true"));
+  TEST_ASSERT_EQUAL_INT(2, hook.mode_calls);
+  hook.force_reboot = false;
+
   // Unsupported mode for S2 fails without invoking callback.
   TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM mode BLE_HID", caps, cfg, cbs, out, sizeof(out)));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ok\":false,\"err\":\"unsupported_mode\""));
-  TEST_ASSERT_EQUAL_INT(1, hook.mode_calls);
+  TEST_ASSERT_EQUAL_INT(2, hook.mode_calls);
 
   // Unknown mode name fails.
   TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM mode BOGUS", caps, cfg, cbs, out, sizeof(out)));

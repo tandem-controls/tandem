@@ -509,12 +509,13 @@ size_t process_command(const char* line, const DeviceCapabilities& caps, StickIn
     if (callbacks.on_set_transport_mode == nullptr) {
       return format_error("mode", "unsupported", out, out_size);
     }
-    if (!callbacks.on_set_transport_mode(callbacks.ctx, mode)) {
+    bool reboot_required = false;
+    if (!callbacks.on_set_transport_mode(callbacks.ctx, mode, reboot_required)) {
       return format_error("mode", "mode_change_failed", out, out_size);
     }
     size_t pos = 0;
-    if (!append_fmt(out, out_size, pos, "%s{\"v\":%u,\"cmd\":\"mode\",\"ok\":true,\"mode\":\"%s\",\"reboot\":false}\n", kResponsePrefix,
-                    static_cast<unsigned>(kProtocolVersion), stick_transport_mode_name(mode))) {
+    if (!append_fmt(out, out_size, pos, "%s{\"v\":%u,\"cmd\":\"mode\",\"ok\":true,\"mode\":\"%s\",\"reboot\":%s}\n", kResponsePrefix,
+                    static_cast<unsigned>(kProtocolVersion), stick_transport_mode_name(mode), reboot_required ? "true" : "false")) {
       return 0;
     }
     return pos;
