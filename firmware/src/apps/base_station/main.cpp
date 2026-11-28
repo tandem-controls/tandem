@@ -29,6 +29,7 @@ USBCDC g_usb_serial;
 #include "tandem/types.h"
 #include "tandem_hal/boot_button.h"
 #include "tandem_hal/config_nvs.h"
+#include "tandem_hal/system_info.h"
 #include "usb_hid_bridge.h"
 
 static_assert(tandem::board::kHasNativeUsb, "base_station requires native USB support");
@@ -83,11 +84,12 @@ void on_espnow_recv(const esp_now_recv_info_t* esp_now_info, const uint8_t* data
   const int8_t rssi = (esp_now_info != nullptr && esp_now_info->rx_ctrl != nullptr) ? static_cast<int8_t>(esp_now_info->rx_ctrl->rssi) : 0;
 
   portENTER_CRITICAL(&g_rx_mux);
-  g_rx_snapshots[idx].state = decoded.state;
-  g_rx_snapshots[idx].seq = decoded.seq;
-  g_rx_snapshots[idx].rssi = rssi;
-  g_rx_snapshots[idx].pending = true;
-  g_link_stats[idx].record_seq(decoded.seq);
+  if (g_link_stats[idx].record_seq(decoded.seq) == tandem::EspNowSeqStatus::Fresh) {
+    g_rx_snapshots[idx].state = decoded.state;
+    g_rx_snapshots[idx].seq = decoded.seq;
+    g_rx_snapshots[idx].rssi = rssi;
+    g_rx_snapshots[idx].pending = true;
+  }
   portEXIT_CRITICAL(&g_rx_mux);
 }
 
@@ -365,6 +367,7 @@ void setup() {
   Serial.println();
   Serial.println("=== T.A.N.D.E.M. ESP-NOW USB Base Station (Mode B) ===");
   Serial.printf("Board      : %s\n", tandem::board::kBoardName);
+  Serial.printf("Firmware   : v%s (%s) | reset=%s\n", tandem::core_version(), tandem::core_git_commit(), tandem::hal::reset_reason_name());
   Serial.printf("Base MAC   : %02X:%02X:%02X:%02X:%02X:%02X (ch=%u)\n", local_mac[0], local_mac[1], local_mac[2], local_mac[3], local_mac[4],
                 local_mac[5], static_cast<unsigned>(kEspNowChannel));
   Serial.printf("ESP-NOW    : %s (failsafe=%lu ms)\n", espnow_ok ? "READY" : "INIT FAILED", static_cast<unsigned long>(kFailsafeTimeoutMs));
@@ -413,7 +416,13 @@ void loop() {
           portEXIT_CRITICAL(&g_rx_mux);
         }
       }
+      const bool was_connected_before_update = g_monitors[i].is_connected();
       g_monitors[i].update(now_ms);
+      if (was_connected_before_update && !g_monitors[i].is_connected()) {
+        portENTER_CRITICAL(&g_rx_mux);
+        g_link_stats[i].reset_sequence();
+        portEXIT_CRITICAL(&g_rx_mux);
+      }
     }
 
     if (!g_pending_reboot) {
@@ -485,14 +494,18 @@ void loop() {
     stats_copy[1] = g_link_stats[1];
     portEXIT_CRITICAL(&g_rx_mux);
 
-    Serial.printf("[%lu ms] L:%s(rx=%lu drop=%lu ooo=%lu rssi=%d x=%d) R:%s(rx=%lu drop=%lu ooo=%lu rssi=%d x=%d) | err=%lu usb=%lu/%lu\n",
-                  static_cast<unsigned long>(now_ms), link_status_str(g_monitors[0].status()), static_cast<unsigned long>(stats_copy[0].rx_packets),
-                  static_cast<unsigned long>(stats_copy[0].dropped_packets), static_cast<unsigned long>(stats_copy[0].out_of_order_or_dup),
-                  static_cast<int>(g_last_rssi[0]), static_cast<int>(g_monitors[0].state().axes[0]), link_status_str(g_monitors[1].status()),
-                  static_cast<unsigned long>(stats_copy[1].rx_packets), static_cast<unsigned long>(stats_copy[1].dropped_packets),
-                  static_cast<unsigned long>(stats_copy[1].out_of_order_or_dup), static_cast<int>(g_last_rssi[1]),
-                  static_cast<int>(g_monitors[1].state().axes[0]), static_cast<unsigned long>(g_decode_errors.load(std::memory_order_relaxed)),
-                  static_cast<unsigned long>(g_usb_sent), static_cast<unsigned long>(g_usb_dropped));
+    Serial.printf(
+        "[%lu ms] L:%s(rx=%lu drop=%lu dup=%lu ooo=%lu rssi=%d x=%d) R:%s(rx=%lu drop=%lu dup=%lu ooo=%lu rssi=%d x=%d) | heap=%lu err=%lu "
+        "usb=%lu/%lu\n",
+        static_cast<unsigned long>(now_ms), link_status_str(g_monitors[0].status()), static_cast<unsigned long>(stats_copy[0].rx_packets),
+        static_cast<unsigned long>(stats_copy[0].dropped_packets), static_cast<unsigned long>(stats_copy[0].dup_packets),
+        static_cast<unsigned long>(stats_copy[0].out_of_order_packets), static_cast<int>(g_last_rssi[0]),
+        static_cast<int>(g_monitors[0].state().axes[0]), link_status_str(g_monitors[1].status()),
+        static_cast<unsigned long>(stats_copy[1].rx_packets), static_cast<unsigned long>(stats_copy[1].dropped_packets),
+        static_cast<unsigned long>(stats_copy[1].dup_packets), static_cast<unsigned long>(stats_copy[1].out_of_order_packets),
+        static_cast<int>(g_last_rssi[1]), static_cast<int>(g_monitors[1].state().axes[0]), static_cast<unsigned long>(ESP.getFreeHeap()),
+        static_cast<unsigned long>(g_decode_errors.load(std::memory_order_relaxed)), static_cast<unsigned long>(g_usb_sent),
+        static_cast<unsigned long>(g_usb_dropped));
   }
 
   bool webhid_stalled = false;

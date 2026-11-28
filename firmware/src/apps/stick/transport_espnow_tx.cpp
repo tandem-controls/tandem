@@ -40,6 +40,12 @@ bool EspNowTxTransport::start() noexcept {
     return true;
   }
 
+  seq_ = 0;
+  tx_queued_ = 0;
+  tx_errors_ = 0;
+  g_ack_ok.store(0, std::memory_order_relaxed);
+  g_ack_fail.store(0, std::memory_order_relaxed);
+
   if (!WiFi.mode(WIFI_STA)) {
     return false;
   }
@@ -116,7 +122,7 @@ void EspNowTxTransport::fill_telemetry(tandem::config::TelemetrySnapshot& out) c
 }
 
 void EspNowTxTransport::format_stats(char* out, size_t out_len) const noexcept {
-  std::snprintf(out, out_len, "tx=%lu err=%lu ack_ok=%lu ack_fail=%lu", static_cast<unsigned long>(tx_queued_),
+  std::snprintf(out, out_len, "ch=%u tx=%lu err=%lu ack_ok=%lu ack_fail=%lu", static_cast<unsigned>(channel_), static_cast<unsigned long>(tx_queued_),
                 static_cast<unsigned long>(tx_errors_), static_cast<unsigned long>(g_ack_ok.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(g_ack_fail.load(std::memory_order_relaxed)));
 }

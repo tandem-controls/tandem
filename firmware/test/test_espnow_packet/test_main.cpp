@@ -173,23 +173,68 @@ void test_seq_delta_and_drop_counter_wraparound() {
   TEST_ASSERT_EQUAL_UINT16(3U, tandem::espnow_seq_delta(0xFFFEU, 0x0001U));
 
   tandem::EspNowLinkStats stats{};
-  stats.record_seq(0xFFFEU);
-  stats.record_seq(0xFFFFU);
-  stats.record_seq(0x0000U);  // wraparound, 0 dropped
-  stats.record_seq(0x0003U);  // 0x0001 and 0x0002 dropped -> +2
-  stats.record_seq(0x0003U);  // duplicate -> out_of_order_or_dup
-  stats.record_seq(0x0002U);  // stale -> out_of_order_or_dup
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0xFFFEU)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0xFFFFU)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh),
+                          static_cast<uint8_t>(stats.record_seq(0x0000U)));  // wraparound, 0 dropped
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh),
+                          static_cast<uint8_t>(stats.record_seq(0x0003U)));  // 0x0001 and 0x0002 dropped -> +2
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Duplicate),
+                          static_cast<uint8_t>(stats.record_seq(0x0003U)));  // exact duplicate
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::OutOfOrder),
+                          static_cast<uint8_t>(stats.record_seq(0x0002U)));  // stale packet
 
   TEST_ASSERT_EQUAL_UINT32(4U, stats.rx_packets);
   TEST_ASSERT_EQUAL_UINT32(2U, stats.dropped_packets);
-  TEST_ASSERT_EQUAL_UINT32(2U, stats.out_of_order_or_dup);
+  TEST_ASSERT_EQUAL_UINT32(1U, stats.dup_packets);
+  TEST_ASSERT_EQUAL_UINT32(1U, stats.out_of_order_packets);
   TEST_ASSERT_EQUAL_UINT16(0x0003U, stats.last_seq);
 
   stats.reset();
   TEST_ASSERT_EQUAL_UINT32(0U, stats.rx_packets);
   TEST_ASSERT_EQUAL_UINT32(0U, stats.dropped_packets);
-  TEST_ASSERT_EQUAL_UINT32(0U, stats.out_of_order_or_dup);
+  TEST_ASSERT_EQUAL_UINT32(0U, stats.dup_packets);
+  TEST_ASSERT_EQUAL_UINT32(0U, stats.out_of_order_packets);
   TEST_ASSERT_FALSE(stats.has_rx);
+}
+
+void test_seq_classification_boundaries_and_sequence_reset() {
+  tandem::EspNowLinkStats stats{};
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0U)));
+
+  // Boundary: delta == 0x7FFF is accepted as Fresh; delta == 0x8000 is OutOfOrder.
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0x7FFFU)));
+  TEST_ASSERT_EQUAL_UINT32(0x7FFEU, stats.dropped_packets);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::OutOfOrder), static_cast<uint8_t>(stats.record_seq(0xFFFFU)));
+  TEST_ASSERT_EQUAL_UINT32(1U, stats.out_of_order_packets);
+  TEST_ASSERT_EQUAL_UINT16(0x7FFFU, stats.last_seq);
+
+  // Advance within forward half-range to 0xFFFE, then test wraparound duplicate & stale around 0x0000.
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0xFFFEU)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0x0000U)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Duplicate), static_cast<uint8_t>(stats.record_seq(0x0000U)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::OutOfOrder), static_cast<uint8_t>(stats.record_seq(0xFFFFU)));
+  TEST_ASSERT_EQUAL_UINT32(1U, stats.dup_packets);
+  TEST_ASSERT_EQUAL_UINT32(2U, stats.out_of_order_packets);
+
+  // Advance to 0x0010, then simulate link timeout + rebooted stick restarting at seq=0.
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0x0010U)));
+  const uint32_t rx_before = stats.rx_packets;
+  const uint32_t drop_before = stats.dropped_packets;
+  const uint32_t dup_before = stats.dup_packets;
+  const uint32_t ooo_before = stats.out_of_order_packets;
+
+  stats.reset_sequence();
+  TEST_ASSERT_FALSE(stats.has_rx);
+  TEST_ASSERT_EQUAL_UINT32(rx_before, stats.rx_packets);
+  TEST_ASSERT_EQUAL_UINT32(drop_before, stats.dropped_packets);
+  TEST_ASSERT_EQUAL_UINT32(dup_before, stats.dup_packets);
+  TEST_ASSERT_EQUAL_UINT32(ooo_before, stats.out_of_order_packets);
+
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::EspNowSeqStatus::Fresh), static_cast<uint8_t>(stats.record_seq(0x0000U)));
+  TEST_ASSERT_TRUE(stats.has_rx);
+  TEST_ASSERT_EQUAL_UINT16(0x0000U, stats.last_seq);
+  TEST_ASSERT_EQUAL_UINT32(rx_before + 1U, stats.rx_packets);
 }
 
 int main(int, char**) {
@@ -202,5 +247,6 @@ int main(int, char**) {
   RUN_TEST(test_decode_single_bit_crc_corruption_every_byte);
   RUN_TEST(test_encode_and_decode_sanitize_int16_min_and_invalid_hat);
   RUN_TEST(test_seq_delta_and_drop_counter_wraparound);
+  RUN_TEST(test_seq_classification_boundaries_and_sequence_reset);
   return UNITY_END();
 }

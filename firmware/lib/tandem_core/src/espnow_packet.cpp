@@ -133,29 +133,40 @@ PacketDecodeResult decode_espnow_packet(const uint8_t* data, size_t len, Decoded
   return PacketDecodeResult::Ok;
 }
 
-void EspNowLinkStats::record_seq(uint16_t seq) noexcept {
+EspNowSeqStatus EspNowLinkStats::record_seq(uint16_t seq) noexcept {
   if (!has_rx) {
     has_rx = true;
     last_seq = seq;
     ++rx_packets;
-    return;
+    return EspNowSeqStatus::Fresh;
   }
 
   const uint16_t delta = espnow_seq_delta(last_seq, seq);
-  if (delta == 0U || delta >= 0x8000U) {
-    ++out_of_order_or_dup;
-    return;
+  if (delta == 0U) {
+    ++dup_packets;
+    return EspNowSeqStatus::Duplicate;
+  }
+  if (delta >= 0x8000U) {
+    ++out_of_order_packets;
+    return EspNowSeqStatus::OutOfOrder;
   }
 
   ++rx_packets;
   dropped_packets += static_cast<uint32_t>(delta - 1U);
   last_seq = seq;
+  return EspNowSeqStatus::Fresh;
+}
+
+void EspNowLinkStats::reset_sequence() noexcept {
+  last_seq = 0;
+  has_rx = false;
 }
 
 void EspNowLinkStats::reset() noexcept {
   rx_packets = 0;
   dropped_packets = 0;
-  out_of_order_or_dup = 0;
+  dup_packets = 0;
+  out_of_order_packets = 0;
   last_seq = 0;
   has_rx = false;
 }
