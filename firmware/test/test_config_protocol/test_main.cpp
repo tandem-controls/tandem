@@ -38,6 +38,11 @@ void test_caps_response_formats_all_fields() {
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"axes_mask\":15"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"btns_mask\":63"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"hat\":true"));
+  TEST_ASSERT_NULL(std::strstr(out, "\"mtu\":"));
+
+  caps.ble_mtu = 128U;
+  TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM caps\n", caps, cfg, cbs, out, sizeof(out)));
+  TEST_ASSERT_NOT_NULL(std::strstr(out, "\"mtu\":128"));
 }
 
 void test_get_response_contains_all_axes() {

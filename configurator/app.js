@@ -15,11 +15,22 @@
   const HID_MSG_COMMAND = 1;
   const HID_MSG_RESPONSE = 2;
   const HID_MSG_LIVE = 3;
+  const HID_MSG_HEARTBEAT = 4;
   const HID_FLAG_START = 0x10;
   const HID_FLAG_END = 0x20;
   const HID_RESERVED_MASK = 0xC0;
   const HID_HEADER_BYTES = 6;
   const HID_OVERHEAD_BYTES = 8;
+  const HID_LIVE_BIN_MAGIC = 0xB1;
+  const HID_LIVE_BIN_VERSION = 1;
+  const HID_LIVE_BIN_BYTES = 45;
+  const HID_LIVE_FLAG_SYNTHETIC = 1 << 0;
+  const HID_LIVE_FLAG_HAS_SAMPLE_HZ = 1 << 1;
+  const HID_LIVE_FLAG_HAS_TX_HZ = 1 << 2;
+  const HID_LIVE_FLAG_HAS_FAILSAFE = 1 << 3;
+  const HID_LIVE_FLAG_FAILSAFE_ACTIVE = 1 << 4;
+  const HID_LIVE_FLAG_HAS_BATTERY_PCT = 1 << 5;
+  const WEBHID_LIVE_HEARTBEAT_MS = 1500;
   const AXIS_NAMES = ["X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial"];
   const HAT_LABELS = ["Centered", "N", "NE", "E", "SE", "S", "SW", "W", "NW"];
   const STICK_MODES = ["USB_HID", "BLE_HID", "ESPNOW_TX", "BLE_CFG"];
@@ -376,6 +387,49 @@
     return { reportId: report.reportId ?? 0, bytes };
   }
 
+  function decodeBinaryLiveFrame(bytes) {
+    if (
+      !bytes ||
+      bytes.length < HID_LIVE_BIN_BYTES ||
+      bytes[0] !== HID_LIVE_BIN_MAGIC ||
+      bytes[1] !== HID_LIVE_BIN_VERSION
+    ) {
+      return null;
+    }
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const raw = new Array(8);
+    const out = new Array(8);
+    for (let i = 0; i < 8; i++) {
+      raw[i] = dv.getUint16(2 + i * 2, true);
+      out[i] = dv.getInt16(18 + i * 2, true);
+    }
+    const btns = dv.getUint32(34, true);
+    const hat = bytes[38];
+    const flags = bytes[39];
+    const tlm = {};
+    if ((flags & HID_LIVE_FLAG_HAS_SAMPLE_HZ) !== 0) {
+      tlm.sample_hz = dv.getUint16(40, true);
+    }
+    if ((flags & HID_LIVE_FLAG_HAS_TX_HZ) !== 0) {
+      tlm.tx_hz = dv.getUint16(42, true);
+    }
+    if ((flags & HID_LIVE_FLAG_HAS_FAILSAFE) !== 0) {
+      tlm.failsafe = (flags & HID_LIVE_FLAG_FAILSAFE_ACTIVE) !== 0;
+    }
+    if ((flags & HID_LIVE_FLAG_HAS_BATTERY_PCT) !== 0) {
+      tlm.bat_pct = bytes[44];
+    }
+    return {
+      cmd: "live",
+      raw,
+      out,
+      btns,
+      hat,
+      synth: (flags & HID_LIVE_FLAG_SYNTHETIC) !== 0,
+      tlm,
+    };
+  }
+
   function findHidConfigCollection(device) {
     for (const col of device.collections || []) {
       if (col.usagePage === HID_CONFIG_USAGE_PAGE && col.usage === HID_CONFIG_USAGE_APP) {
@@ -402,6 +456,7 @@
       this.onDisconnect = onDisconnect;
       this.device = null;
       this.collection = null;
+      this.maxOutPayloadBytes = null;
       this.pending = new Map();
       this.reassemblers = new Map();
       this.closing = false;
@@ -521,6 +576,18 @@
         offset += slice.length;
       }
 
+      if (
+        msgType === HID_MSG_LIVE &&
+        merged.length >= 2 &&
+        merged[0] === HID_LIVE_BIN_MAGIC
+      ) {
+        const msg = decodeBinaryLiveFrame(merged);
+        if (msg) {
+          this.onMessage(msg);
+        }
+        return;
+      }
+
       const line = this.decoder.decode(merged).replace(/[\r\n]+$/, "");
       if (!line.startsWith(RESPONSE_PREFIX)) return;
 
@@ -540,6 +607,7 @@
 
     async connect() {
       this.closing = false;
+      this.maxOutPayloadBytes = null;
       this.reassemblers.clear();
       const devices = await navigator.hid.requestDevice({
         filters: [{ usagePage: HID_CONFIG_USAGE_PAGE, usage: HID_CONFIG_USAGE_APP }],
@@ -579,6 +647,42 @@
       } catch (_) {}
       this.device = null;
       this.collection = null;
+      this.maxOutPayloadBytes = null;
+    }
+
+    _buildChunk(flags, seq, idx, slice = null) {
+      const sliceLen = slice ? slice.length : 0;
+      const chunk = new Uint8Array(this.collection.outReportBytes);
+      chunk[0] = HID_FRAME_MAGIC;
+      chunk[1] = HID_FRAME_VERSION;
+      chunk[2] = flags;
+      chunk[3] = seq;
+      chunk[4] = idx;
+      chunk[5] = sliceLen;
+      if (sliceLen > 0) {
+        chunk.set(slice, HID_HEADER_BYTES);
+      }
+      const crc = crc16CcittFalse(chunk, HID_HEADER_BYTES + sliceLen);
+      chunk[HID_HEADER_BYTES + sliceLen] = crc & 0xFF;
+      chunk[HID_HEADER_BYTES + sliceLen + 1] = (crc >> 8) & 0xFF;
+      return chunk;
+    }
+
+    _enqueueWrite(fn) {
+      const writeTask = this.writeQueue.then(fn);
+      this.writeQueue = writeTask.catch(() => {});
+      return writeTask;
+    }
+
+    async sendHeartbeat() {
+      if (!this.device || !this.device.opened || !this.collection) {
+        return;
+      }
+      const chunk = this._buildChunk(HID_MSG_HEARTBEAT | HID_FLAG_START | HID_FLAG_END, 0, 0);
+      await this._enqueueWrite(async () => {
+        if (!this.device || !this.device.opened) return;
+        await this.device.sendReport(this.collection.outReportId, chunk);
+      });
     }
 
     async sendCommand(cmdLine, expectedCmd, timeoutMs = 3000) {
@@ -588,7 +692,10 @@
 
       const payload = this.encoder.encode(`$TANDEM ${cmdLine}\n`);
       const outBytes = this.collection.outReportBytes;
-      const maxPayload = outBytes - HID_OVERHEAD_BYTES;
+      const reportMaxPayload = outBytes - HID_OVERHEAD_BYTES;
+      const maxPayload = this.maxOutPayloadBytes
+        ? Math.min(reportMaxPayload, this.maxOutPayloadBytes)
+        : reportMaxPayload;
       const totalChunks = payload.length === 0 ? 1 : Math.ceil(payload.length / maxPayload);
       if (totalChunks > 256) {
         throw new Error("Command exceeds WebHID chunk limit");
@@ -603,37 +710,26 @@
         this.pending.set(seq, { resolve, reject, timer });
       });
 
-      this.writeQueue = this.writeQueue.then(async () => {
+      const writeTask = this._enqueueWrite(async () => {
         if (!this.device || !this.device.opened) {
           throw new Error("Not connected");
         }
         for (let idx = 0; idx < totalChunks; idx++) {
           const offset = idx * maxPayload;
           const sliceLen = Math.min(maxPayload, payload.length - offset);
-          const chunk = new Uint8Array(outBytes);
           let flags = HID_MSG_COMMAND;
           if (idx === 0) flags |= HID_FLAG_START;
           if (idx + 1 === totalChunks) flags |= HID_FLAG_END;
-
-          chunk[0] = HID_FRAME_MAGIC;
-          chunk[1] = HID_FRAME_VERSION;
-          chunk[2] = flags;
-          chunk[3] = seq;
-          chunk[4] = idx;
-          chunk[5] = sliceLen;
-          if (sliceLen > 0) {
-            chunk.set(payload.subarray(offset, offset + sliceLen), HID_HEADER_BYTES);
+          const slice = sliceLen > 0 ? payload.subarray(offset, offset + sliceLen) : null;
+          await this.device.sendReport(this.collection.outReportId, this._buildChunk(flags, seq, idx, slice));
+          if (maxPayload <= 12 && totalChunks > 1 && idx + 1 < totalChunks) {
+            await new Promise((r) => setTimeout(r, 10));
           }
-          const crc = crc16CcittFalse(chunk, HID_HEADER_BYTES + sliceLen);
-          chunk[HID_HEADER_BYTES + sliceLen] = crc & 0xFF;
-          chunk[HID_HEADER_BYTES + sliceLen + 1] = (crc >> 8) & 0xFF;
-
-          await this.device.sendReport(this.collection.outReportId, chunk);
         }
       });
 
       try {
-        await this.writeQueue;
+        await writeTask;
       } catch (err) {
         const waiter = this.pending.get(seq);
         if (waiter) {
@@ -1003,7 +1099,7 @@
     if (msg.cmd === "live" && Array.isArray(msg.raw) && Array.isArray(msg.out)) {
       state.live = msg;
       if (msg.tlm) {
-        state.tlm = msg.tlm;
+        state.tlm = { ...(state.tlm || {}), ...msg.tlm };
       }
       const now = performance.now();
       state.streamFrames++;
@@ -1032,7 +1128,29 @@
     }
   }
 
+  let webHidHeartbeatId = null;
+
+  function stopWebHidHeartbeat() {
+    if (webHidHeartbeatId !== null) {
+      clearInterval(webHidHeartbeatId);
+      webHidHeartbeatId = null;
+    }
+  }
+
+  function startWebHidHeartbeat() {
+    stopWebHidHeartbeat();
+    if (transport !== webHidTransport) return;
+    webHidHeartbeatId = setInterval(() => {
+      if (!state.connected || transport !== webHidTransport) {
+        stopWebHidHeartbeat();
+        return;
+      }
+      webHidTransport.sendHeartbeat().catch(() => {});
+    }, WEBHID_LIVE_HEARTBEAT_MS);
+  }
+
   function handleUnexpectedDisconnect() {
+    stopWebHidHeartbeat();
     const notice = state.expectedDisconnectNotice;
     state.expectedDisconnectNotice = "";
     setConnectedUi(false);
@@ -1667,7 +1785,19 @@
   }
 
   async function refreshConfig() {
-    const caps = await transport.sendCommand("caps", "caps");
+    let caps;
+    if (transport === webHidTransport) {
+      try {
+        caps = await transport.sendCommand("caps", "caps", 2000);
+      } catch (err) {
+        if (!String(err?.message || "").startsWith("Timeout waiting for")) {
+          throw err;
+        }
+        caps = await transport.sendCommand("caps", "caps", 2500);
+      }
+    } else {
+      caps = await transport.sendCommand("caps", "caps");
+    }
     state.caps = caps;
     updateIdentityBadges(caps);
 
@@ -1697,14 +1827,35 @@
     try {
       await transport.connect();
       await refreshConfig();
+      const lowBleMtu =
+        transport === webHidTransport &&
+        state.caps?.mtu > 0 &&
+        state.caps.mtu < webHidTransport.collection.inReportBytes + 3;
+      if (lowBleMtu) {
+        webHidTransport.maxOutPayloadBytes = Math.max(
+          12,
+          state.caps.mtu - 3 - HID_OVERHEAD_BYTES
+        );
+      }
       resetDiagnostics("device");
       setLiveSource("device");
       if (state.caps?.cfg === false) {
         switchTab("live");
       }
       await transport.sendCommand("live 1", "live");
-      showToast("Connected to Tandem Controls device.", "ok");
+      if (transport === webHidTransport) {
+        startWebHidHeartbeat();
+      }
+      if (lowBleMtu) {
+        showToast(
+          `Connected with low BLE MTU (${state.caps.mtu} B); using smaller packets (reduced throughput).`,
+          "warn"
+        );
+      } else {
+        showToast("Connected to Tandem Controls device.", "ok");
+      }
     } catch (err) {
+      stopWebHidHeartbeat();
       await transport.disconnect();
       setConnectedUi(false);
       showToast(`Connection failed: ${err.message}`, "err");
@@ -1716,6 +1867,7 @@
   els.btnConnectBle.addEventListener("click", () => connectWith(bleTransport));
 
   els.btnDisconnect.addEventListener("click", async () => {
+    stopWebHidHeartbeat();
     try {
       await transport.sendCommand("live 0", "live");
     } catch (_) {}
@@ -1768,8 +1920,9 @@
 
   els.btnReset.addEventListener("click", async () => {
     const wasBase = state.caps?.role === "BASE";
-    const rebootMsg =
-      "Factory defaults restored; Base Station is rebooting to re-enumerate USB. Reconnect once ready.";
+    const rebootMsg = wasBase
+      ? "Factory defaults restored; Base Station is rebooting to re-enumerate USB. Reconnect once ready."
+      : "Factory defaults restored; device is rebooting. Reconnect once ready.";
     if (wasBase) {
       state.expectedDisconnectNotice = rebootMsg;
     }
@@ -1789,7 +1942,7 @@
         showToast(`Reset failed: ${res.err}`, "err");
       }
     } catch (err) {
-      if (wasBase && err.message === "Disconnected") {
+      if ((wasBase || transport === webHidTransport) && err.message === "Disconnected") {
         showToast(rebootMsg, "warn");
       } else {
         state.expectedDisconnectNotice = "";

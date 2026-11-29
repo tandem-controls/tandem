@@ -125,7 +125,7 @@ Tandem Controls enforces **strictly mutually exclusive wireless stacks** — swi
 ### Transport Mode Details
 
 - **`USB_HID` (Wired USB):** Enumerates as composite `TANDEM-Stick-XXXX` providing a 32-button, 8-axis, POV-hat USB HID joystick, a vendor **WebHID** configuration endpoint, and **USB CDC serial** (`115200` baud). CDC remains active even if switched to `ESPNOW_TX` or wireless modes.
-- **`BLE_HID` (Direct Bluetooth Gamepad):** Advertises as `TANDEM-BLE-XXXX` for OS pairing in Windows/macOS/Linux Bluetooth settings. Flashing a `0x0` merged binary erases ESP32 NVS (including stored BLE bonds), so remove and re-pair any previously paired `TANDEM-BLE-XXXX` stick in OS Bluetooth settings after a `0x0` flash.
+- **`BLE_HID` (Direct Bluetooth Gamepad + WebHID Config):** Advertises as `TANDEM-BLE-XXXX` for OS pairing in Windows/macOS/Linux Bluetooth settings and exposes a secondary Vendor-Defined WebHID collection (`0xFF54` / `0x004D`, 63-byte reports matching USB with automatic 20-byte fallback + warning on low-MTU Bluetooth adapters) so you can calibrate live in Chrome/Edge via **Connect WebHID** without leaving `BLE_HID` mode. On Windows Chrome/Edge, paired BLE HOGP devices appear in the WebHID picker as `Unknown Device (02E5:11A1)` due to a known Chromium/Windows `HidD_GetProductString` limitation (Chromium `#40272812`), though Tandem's `0xFF54`/`0x004D` filter isolates Tandem devices and the UI displays your board and Left/Right role once connected. Flashing a `0x0` merged binary erases ESP32 NVS (including stored BLE bonds), and Windows caches the BLE GATT Report Map across firmware upgrades — if upgrading from an older firmware, perform a one-time **Settings → Bluetooth & devices → Remove device → Re-pair** so Windows discovers the WebHID collection.
 - **`BLE_CFG` (Web Bluetooth Tuning):** Stops `BLE_HID` / ESP-NOW and advertises as `TANDEM-CFG-XXXX` using the custom Tandem Controls GATT service. Connect directly inside Chrome/Edge via **Connect BLE** — **do not** pair `TANDEM-CFG-...` in Windows Bluetooth Settings.
 - **`ESPNOW_TX` + USB Base Station *(Experimental in `v0.1.0-alpha`)*:**
   > [!WARNING]
@@ -144,8 +144,8 @@ Open **[https://tandem-controls.github.io/tandem/](https://tandem-controls.githu
 ### Step-by-Step Calibration Workflow
 
 1. **Connect a Stick:**
-   - **Native USB (`ESP32-S2` / `ESP32-S3`):** Click **Connect WebHID** *(recommended — works alongside an open serial monitor)* or **Connect Serial** *(close any terminal/monitor holding the COM port first)*.
-   - **`ESP32-WROOM` (BLE):** Switch the stick to **`BLE_CFG`** (`BOOT` long-press or serial `'4'`) and click **Connect BLE**, or connect over USB-UART using **Connect Serial**.
+   - **Native USB (`ESP32-S2` / `ESP32-S3`) or Paired `BLE_HID` (`ESP32-WROOM` / `ESP32-S3`):** Click **Connect WebHID** *(recommended — works over wired USB or directly over your paired `BLE_HID` Bluetooth link with no mode switch)*, or **Connect Serial** *(close any terminal/monitor holding the COM port first)*.
+   - **`ESP32-WROOM` (`BLE_CFG` fallback):** Switch the stick to **`BLE_CFG`** (`BOOT` long-press or serial `'4'`) and click **Connect BLE**.
    - Confirm the top status bar populates **Role**, **Board**, **Mode**, **Input**, **Firmware**, and **Transports**.
 2. **Calibrate Axes (**Axes & Calibration** tab):**
    - Release the stick at mechanical rest and click **Capture Center (All)**.
