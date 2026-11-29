@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Zero-install browser configurator and live controller tester for Tandem Controls (single-stick, HOTAS, HOSAS, and custom DIY rigs) over WebHID, WebSerial, and Web Bluetooth." />
+  <meta name="description" content="Zero-install browser configurator and live controller tester for Tandem Controls (single-stick, HOTAS, HOSAS, and custom DIY rigs) over WebHID and WebSerial." />
   <title>Tandem Configurator — Live Controller Tester &amp; Calibration</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -12,12 +12,11 @@
   <header class="topbar">
     <div class="brand">
       <h1>Tandem Configurator</h1>
-      <span class="subtitle">Live Tester (joy.cpl), Telemetry &amp; WebHID / WebSerial / Web Bluetooth Calibration</span>
+      <span class="subtitle">Live Tester (joy.cpl), Telemetry &amp; WebHID / WebSerial Calibration</span>
     </div>
     <div class="actions">
       <button id="btn-connect-hid" class="btn btn-primary" title="Connect via WebHID (USB or paired BLE_HID; Windows Chrome displays paired BLE sticks as Unknown Device (02E5:11A1))">Connect WebHID</button>
       <button id="btn-connect" class="btn btn-primary">Connect Serial</button>
-      <button id="btn-connect-ble" class="btn btn-primary">Connect BLE</button>
       <button id="btn-disconnect" class="btn btn-secondary" disabled>Disconnect</button>
       <button id="btn-reset" class="btn btn-secondary" disabled>Reset Defaults</button>
       <button id="btn-save" class="btn btn-accent" disabled>Save to Flash</button>
@@ -26,7 +25,7 @@
 
   <main class="container">
     <div id="banner-unsupported" class="banner banner-warn hidden">
-      WebHID, WebSerial, and Web Bluetooth are unavailable in this browser (use desktop <strong>Chrome</strong> or <strong>Edge</strong> for device tuning). The <strong>Gamepad API</strong> Live Tester still works below for OS-enumerated controllers.
+      WebHID and WebSerial are unavailable in this browser (use desktop <strong>Chrome</strong> or <strong>Edge</strong> for device tuning). The <strong>Gamepad API</strong> Live Tester still works below for OS-enumerated controllers.
     </div>
     <div id="status-toast" class="banner hidden"></div>
 
@@ -119,13 +118,13 @@
       </div>
 
       <div id="live-cards-container" class="live-cards-grid">
-        <p class="muted">Plug in a Tandem Controls USB/BLE HID stick or Base Station and move an axis/press a button for instant <strong>Gamepad API</strong> testing, or click <strong>Connect WebHID</strong> / <strong>Connect Serial</strong> / <strong>Connect BLE</strong> above for raw ADC values and calibration.</p>
+        <p class="muted">Plug in a Tandem Controls USB/BLE HID stick or Base Station and move an axis/press a button for instant <strong>Gamepad API</strong> testing, or click <strong>Connect WebHID</strong> / <strong>Connect Serial</strong> above for raw ADC values and calibration.</p>
       </div>
     </section>
 
     <div id="panel-calib" class="hidden">
       <div id="calib-readonly-banner" class="banner banner-warn hidden">
-        Connected device is a <strong>Base Station</strong> (read-only telemetry/live view). Connect directly to a stick over USB or <code>BLE_CFG</code> to edit and persist axis calibration.
+        Connected device is a <strong>Base Station</strong> (read-only telemetry/live view). Connect directly to a stick over USB or paired <code>BLE_HID</code> (<strong>WebHID</strong> / <strong>WebSerial</strong>) to edit and persist axis calibration.
       </div>
 
       <section class="card">
@@ -142,7 +141,7 @@
           </div>
         </div>
         <div id="axes-grid" class="axes-grid">
-          <p class="muted">Connect a Tandem Controls stick over USB (<strong>WebHID</strong> or <strong>WebSerial</strong>) or BLE (<code>BLE_CFG</code> mode — no OS Bluetooth pairing needed).</p>
+          <p class="muted">Connect a Tandem Controls stick over USB or paired <code>BLE_HID</code> (<strong>WebHID</strong> or <strong>WebSerial</strong>).</p>
         </div>
       </section>
 

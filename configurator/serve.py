@@ -3,7 +3,7 @@
 """Local development HTTP server for Tandem Configurator.
 
 Serves configurator/ on http://localhost:<port> (a secure context for
-WebSerial and Web Bluetooth in Chrome/Edge) without requiring any build step.
+WebHID and WebSerial in Chrome/Edge) without requiring any build step.
 """
 
 import argparse
@@ -15,7 +15,7 @@ import socketserver
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Serve configurator/ locally for WebSerial/Web Bluetooth testing."
+        description="Serve configurator/ locally for WebHID/WebSerial testing."
     )
     parser.add_argument(
         "-p", "--port", type=int, default=8000, help="Port to listen on (default: 8000)"

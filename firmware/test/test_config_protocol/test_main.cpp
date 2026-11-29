@@ -328,8 +328,10 @@ void test_stick_mode_and_role_commands() {
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ok\":false,\"err\":\"unsupported_mode\""));
   TEST_ASSERT_EQUAL_INT(2, hook.mode_calls);
 
-  // Unknown mode name fails.
+  // Unknown or retired mode name fails.
   TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM mode BOGUS", caps, cfg, cbs, out, sizeof(out)));
+  TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ok\":false,\"err\":\"invalid_mode\""));
+  TEST_ASSERT_GREATER_THAN(0, process_command("$TANDEM mode BLE_CFG", caps, cfg, cbs, out, sizeof(out)));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ok\":false,\"err\":\"invalid_mode\""));
 
   // Missing or extra args fail.

@@ -174,7 +174,6 @@ void test_device_settings_roundtrip() {
       {tandem::StickTransportMode::UsbHid, tandem::StickId::Left, tandem::BaseOutputMode::Dual},
       {tandem::StickTransportMode::BleHid, tandem::StickId::Right, tandem::BaseOutputMode::Dual},
       {tandem::StickTransportMode::EspNowTx, tandem::StickId::Left, tandem::BaseOutputMode::Combined},
-      {tandem::StickTransportMode::BleConfig, tandem::StickId::Right, tandem::BaseOutputMode::Combined},
   };
 
   for (const auto& original : cases) {
@@ -274,6 +273,26 @@ void test_device_settings_capability_clamping() {
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::StickTransportMode::BleHid), static_cast<uint8_t>(wroom_clamped.transport_mode));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::StickId::Right), static_cast<uint8_t>(wroom_clamped.stick_id));
   TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::BaseOutputMode::Dual), static_cast<uint8_t>(wroom_clamped.base_mode));
+
+  // Legacy persisted transport_mode == 3 (removed BleConfig) must be rejected by encode/decode and clamp to board default.
+  const auto legacy_mode = static_cast<tandem::StickTransportMode>(3U);
+  tandem::PersistedDeviceSettingsBlob legacy_blob{};
+  const tandem::DeviceSettings legacy_settings{legacy_mode, tandem::StickId::Right, tandem::BaseOutputMode::Dual};
+  TEST_ASSERT_FALSE(tandem::encode_device_settings(legacy_settings, legacy_blob));
+
+  TEST_ASSERT_TRUE(tandem::encode_device_settings(wroom_defaults, legacy_blob));
+  legacy_blob.bytes[8] = 3U;
+  const uint32_t legacy_crc = tandem::crc32_ieee(legacy_blob.bytes, tandem::kPersistedDeviceSettingsBytes - 4U);
+  write_u32_le(&legacy_blob.bytes[tandem::kPersistedDeviceSettingsBytes - 4U], legacy_crc);
+  tandem::DeviceSettings decoded_sentinel{tandem::StickTransportMode::EspNowTx, tandem::StickId::Left, tandem::BaseOutputMode::Dual};
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::ConfigDecodeResult::InvalidConfig),
+                          static_cast<uint8_t>(tandem::decode_device_settings(legacy_blob.bytes, sizeof(legacy_blob.bytes), decoded_sentinel)));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::StickTransportMode::EspNowTx), static_cast<uint8_t>(decoded_sentinel.transport_mode));
+
+  const tandem::DeviceSettings clamped_legacy = tandem::clamp_device_settings(legacy_settings, wroom_caps, wroom_defaults);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::StickTransportMode::BleHid), static_cast<uint8_t>(clamped_legacy.transport_mode));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::StickId::Right), static_cast<uint8_t>(clamped_legacy.stick_id));
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(tandem::BaseOutputMode::Dual), static_cast<uint8_t>(clamped_legacy.base_mode));
 }
 
 }  // namespace

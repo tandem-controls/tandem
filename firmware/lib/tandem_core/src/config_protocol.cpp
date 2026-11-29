@@ -102,9 +102,8 @@ bool append_transports_array(char* out, size_t out_size, size_t& pos, uint8_t ma
     const char* name;
   };
   static constexpr TransportEntry kEntries[] = {
-      {kTransportMaskUsbHid, "USB_HID"},    {kTransportMaskBleHid, "BLE_HID"},     {kTransportMaskEspNowTx, "ESPNOW_TX"},
-      {kTransportMaskBleConfig, "BLE_CFG"}, {kTransportMaskEspNowRx, "ESPNOW_RX"}, {kTransportMaskUsbSerial, "USB_SERIAL"},
-      {kTransportMaskWebHid, "WEBHID"},
+      {kTransportMaskUsbHid, "USB_HID"},     {kTransportMaskBleHid, "BLE_HID"},       {kTransportMaskEspNowTx, "ESPNOW_TX"},
+      {kTransportMaskEspNowRx, "ESPNOW_RX"}, {kTransportMaskUsbSerial, "USB_SERIAL"}, {kTransportMaskWebHid, "WEBHID"},
   };
   if (!append_fmt(out, out_size, pos, "[")) {
     return false;
@@ -501,9 +500,6 @@ size_t process_command(const char* line, const DeviceCapabilities& caps, StickIn
     } else if (token_iequals(arg, arg_len, "ESPNOW_TX")) {
       mode = StickTransportMode::EspNowTx;
       required_mask = kTransportMaskEspNowTx;
-    } else if (token_iequals(arg, arg_len, "BLE_CFG")) {
-      mode = StickTransportMode::BleConfig;
-      required_mask = kTransportMaskBleConfig;
     } else {
       return format_error("mode", "invalid_mode", out, out_size);
     }

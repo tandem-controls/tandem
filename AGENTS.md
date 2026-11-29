@@ -12,7 +12,7 @@
 ## Development Approach & Architectural Boundaries
 
 1. **Explore Transport Modes Independently First**
-   - Treat connectivity modes (e.g., wired USB HID, BLE HID, custom wireless link + base station, BLE configuration) as **independent prototypes/modules to explore and validate on their own** before deciding whether or how to unify them.
+   - Treat connectivity modes (e.g., wired USB HID, BLE HID, custom wireless link + base station, WebHID/WebSerial configuration) as **independent prototypes/modules to explore and validate on their own** before deciding whether or how to unify them.
    - Avoid premature cross-mode state machines or heavy upfront unification unless explicitly requested.
    - When multiple wireless stacks are eventually combined on one MCU, keep radio lifecycle teardown/exclusivity explicit so stacks do not contend.
 
@@ -50,8 +50,8 @@
     - `firmware/lib/tandem_hal/` — MCU/board-isolated ADC1/GPIO input scanner, debounced `BootButton`, NVS config & device-settings persistence (`config_nvs`), and `HidConfigEndpoint` RTOS queue/TX adapters (`espressif32`-scoped) into `tandem::RawStickInput` / `tandem::StickInputConfig` / `tandem::DeviceSettings`.
     - `firmware/include/boards/` — Per-board capability flags and pinmaps (`board_config.h`, `esp32_wroom.h`, `esp32_s2.h`, `esp32_s3.h`), selected via `-DTANDEM_BOARD_*` build flags.
     - `firmware/src/apps/<name>/` — Standalone firmware apps (`stick`, `base_station`), selected per environment via `build_src_filter = -<*> +<apps/<name>/>`.
-    - `firmware/test/` — Native host Unity unit tests (`test_core/`, `test_axis_shaping/`, `test_ble_config_gatt/`, `test_config_protocol/`, `test_config_storage/`, `test_device_name/`, `test_hid_config_transport/`, `test_input_pipeline/`, `test_hid_report/`, `test_failsafe/`, `test_espnow_packet/`, `test_stick_combiner/`, `test_synthetic_input/`).
-  - `configurator/` (`AGPL-3.0-only`, [configurator/LICENSE](configurator/LICENSE)) — Static zero-build WebHID, WebSerial & Web Bluetooth browser app (**Tandem Configurator**: `index.html`, `style.css`, `app.js`, `serve.py`) for `joy.cpl`-style live testing, Gamepad API inspection, telemetry, calibration, and curve/deadzone tuning.
+    - `firmware/test/` — Native host Unity unit tests (`test_core/`, `test_axis_shaping/`, `test_config_protocol/`, `test_config_storage/`, `test_device_name/`, `test_hid_config_transport/`, `test_input_pipeline/`, `test_hid_report/`, `test_failsafe/`, `test_espnow_packet/`, `test_stick_combiner/`, `test_synthetic_input/`).
+  - `configurator/` (`AGPL-3.0-only`, [configurator/LICENSE](configurator/LICENSE)) — Static zero-build WebHID & WebSerial browser app (**Tandem Configurator**: `index.html`, `style.css`, `app.js`, `serve.py`) for `joy.cpl`-style live testing, Gamepad API inspection, telemetry, calibration, and curve/deadzone tuning.
   - `hardware/` (`CERN-OHL-S-2.0`, [hardware/LICENSE](hardware/LICENSE)) — KiCad schematics, PCB layouts, and BOMs.
   - `mechanical/` (`CC-BY-SA-4.0`, [mechanical/LICENSE](mechanical/LICENSE)) — Parametric CAD sources and 3D-printable enclosures/gimbals/grips.
   - `tools/` (`GPL-3.0-only`) — Repo-level Python utilities:
@@ -65,7 +65,7 @@
   - C++ format check / auto-fix: `python tools/check_format.py` (`--fix` to format in-place, `--strict-version` to enforce the CI-pinned binary)
   - Native unit tests: `pio test -d firmware -e native`
   - Native unit tests with coverage: `pio test -d firmware -e native_cov`
-  - Unified capability-gated stick firmware (`firmware/src/apps/stick/` — USB HID, BLE HID, ESP-NOW TX, and BLE GATT Config with mutually exclusive radio teardown; optional `-DTANDEM_DEFAULT_TRANSPORT_MODE=0|1|2|3`, `-DTANDEM_STICK_SYNTHETIC_DEFAULT`): `pio run -d firmware -e esp32_s3_stick`, `pio run -d firmware -e esp32_wroom_stick` (Left) / `esp32_wroom_stick_right` (Right), `pio run -d firmware -e esp32_s2_stick`
+  - Unified capability-gated stick firmware (`firmware/src/apps/stick/` — USB HID, BLE HID with WebHID-over-HOGP config, and ESP-NOW TX with mutually exclusive radio teardown; optional `-DTANDEM_DEFAULT_TRANSPORT_MODE=0|1|2`, `-DTANDEM_STICK_SYNTHETIC_DEFAULT`): `pio run -d firmware -e esp32_s3_stick`, `pio run -d firmware -e esp32_wroom_stick` (Left) / `esp32_wroom_stick_right` (Right), `pio run -d firmware -e esp32_s2_stick`
   - USB Base Station (`ESP32-S2` / `ESP32-S3`, Dual or Combined USB HID + failsafe): `pio run -d firmware -e esp32_s2_base_station` (Dual) / `esp32_s2_base_station_combined` (Combined), `pio run -d firmware -e esp32_s3_base_station`
   - Merged flashable binary (`0x0`): `pio run -d firmware -e <env> -t mergebin`
   - Serial console: `pio device monitor -d firmware -b 115200` (add `-p <PORT>` if multiple boards are connected; on ESP32-S2 native USB CDC, press `RST` after attaching if you want to see the boot banner)

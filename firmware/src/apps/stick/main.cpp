@@ -17,7 +17,6 @@
 #include "tandem_hal/config_nvs.h"
 #include "tandem_hal/input_scanner.h"
 #include "tandem_hal/system_info.h"
-#include "transport_ble_config.h"
 #include "transport_ble_hid.h"
 #include "transport_espnow_tx.h"
 #include "transport_usb_hid.h"
@@ -77,7 +76,6 @@ tandem::stick::UsbHidTransport g_usb_transport;
 #endif
 #if TANDEM_CAP_BLE
 tandem::stick::BleHidTransport g_ble_transport;
-tandem::stick::BleConfigTransport g_ble_config_transport;
 #endif
 #if TANDEM_CAP_ESPNOW
 tandem::stick::EspNowTxTransport g_espnow_transport;
@@ -108,15 +106,13 @@ uint16_t g_measured_sample_hz = 0;
 uint16_t g_measured_tx_hz = 0;
 bool g_led_state = false;
 bool g_live_serial = false;
-bool g_live_ble = false;
 bool g_live_webhid = false;
 bool g_live_ble_webhid = false;
 
 enum class ConfigChannel : uint8_t {
   Serial = 0,
-  Ble = 1,
-  UsbWebHid = 2,
-  BleWebHid = 3,
+  UsbWebHid = 1,
+  BleWebHid = 2,
 };
 
 char g_cmd_buf[tandem::config::kMaxCommandLength]{};
@@ -168,12 +164,6 @@ StickTransport* transport_for_mode(StickTransportMode mode) noexcept {
 #else
       return nullptr;
 #endif
-    case StickTransportMode::BleConfig:
-#if TANDEM_CAP_BLE
-      return &g_ble_config_transport;
-#else
-      return nullptr;
-#endif
   }
   return nullptr;
 }
@@ -203,12 +193,8 @@ void emit_unsolicited_caps_if_streaming() noexcept {
   }
 }
 
-constexpr bool is_ble_mode(StickTransportMode mode) noexcept {
-  return mode == StickTransportMode::BleHid || mode == StickTransportMode::BleConfig;
-}
-
 bool mode_switch_requires_reboot(StickTransportMode target) noexcept {
-  return target != g_mode && is_ble_mode(g_mode) && g_transport != nullptr && g_transport->is_active();
+  return target != g_mode && g_mode == StickTransportMode::BleHid && g_transport != nullptr && g_transport->is_active();
 }
 
 void switch_transport_mode(StickTransportMode target, bool persist = true) noexcept {
@@ -223,7 +209,7 @@ void switch_transport_mode(StickTransportMode target, bool persist = true) noexc
   }
   // Arduino-ESP32 3.3.12's BLEDevice::deinit(false) leaks ~4-15 KB per cycle (BLEServer has no
   // destructor to free its BLEService/BLECharacteristic/BLEDescriptor tree, and ~BLEService() is
-  // private) and leaves static Bluedroid security state behind. When leaving an active BLE mode,
+  // private) and leaves static Bluedroid security state behind. When leaving active BLE_HID,
   // persist the target mode to NVS and reboot (~300 ms) so the next transport starts with a clean
   // heap and radio state instead of relying on fragile library-internal delete workarounds.
   if (mode_switch_requires_reboot(target)) {
@@ -244,7 +230,6 @@ void switch_transport_mode(StickTransportMode target, bool persist = true) noexc
     g_transport->stop();
   }
   // BLE live streaming stops across radio teardown, while USB Serial stays connected.
-  g_live_ble = false;
   g_live_ble_webhid = false;
   g_mode = target;
   g_transport = transport_for_mode(g_mode);
@@ -324,7 +309,7 @@ tandem::config::DeviceCapabilities build_capabilities() noexcept {
     transports_mask |= tandem::config::kTransportMaskUsbHid | tandem::config::kTransportMaskWebHid;
   }
   if constexpr (tandem::board::kHasBle) {
-    transports_mask |= tandem::config::kTransportMaskBleHid | tandem::config::kTransportMaskBleConfig | tandem::config::kTransportMaskWebHid;
+    transports_mask |= tandem::config::kTransportMaskBleHid | tandem::config::kTransportMaskWebHid;
   }
   if constexpr (tandem::board::kHasEspNow) {
     transports_mask |= tandem::config::kTransportMaskEspNowTx;
@@ -367,7 +352,7 @@ tandem::config::DeviceCapabilities build_capabilities() noexcept {
 }
 
 uint32_t mode_switch_flush_delay_ms(ConfigChannel ch, bool reboot_required) noexcept {
-  if (ch == ConfigChannel::Ble || ch == ConfigChannel::BleWebHid) {
+  if (ch == ConfigChannel::BleWebHid) {
     return 250U;
   }
   if (ch == ConfigChannel::UsbWebHid || reboot_required) {
@@ -389,10 +374,7 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
   cbs.on_live_changed = [](void* ctx, bool enabled) {
     const auto ch = (ctx != nullptr) ? static_cast<const CallbackContext*>(ctx)->channel : ConfigChannel::Serial;
     const uint32_t now = millis();
-    if (ch == ConfigChannel::Ble) {
-      g_live_ble = enabled;
-      g_last_live_ms = now;
-    } else if (ch == ConfigChannel::UsbWebHid) {
+    if (ch == ConfigChannel::UsbWebHid) {
       g_live_webhid = enabled;
       g_last_live_ms = now;
     } else if (ch == ConfigChannel::BleWebHid) {
@@ -413,7 +395,7 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
     g_device_settings = defaults;
     const bool dev_reset_ok = tandem::hal::reset_device_settings();
     set_stick_role(defaults.stick_id, false);
-    if (g_mode != defaults.transport_mode && ch != ConfigChannel::Ble) {
+    if (g_mode != defaults.transport_mode) {
       reboot_required = mode_switch_requires_reboot(defaults.transport_mode);
       schedule_mode_switch(defaults.transport_mode, false, mode_switch_flush_delay_ms(ch, reboot_required));
     }
@@ -445,11 +427,7 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
   char resp[tandem::config::kMaxResponseLength]{};
   const size_t n = tandem::config::process_command(line, build_capabilities(), g_input_config, cbs, resp, sizeof(resp));
   if (n > 0) {
-    if (channel == ConfigChannel::Ble) {
-#if TANDEM_CAP_BLE
-      g_ble_config_transport.send_response(resp, n);
-#endif
-    } else if (channel == ConfigChannel::UsbWebHid) {
+    if (channel == ConfigChannel::UsbWebHid) {
 #if TANDEM_CAP_NATIVE_USB
       g_usb_transport.send_config_response(seq, resp, n);
 #endif
@@ -501,34 +479,13 @@ void poll_controls(uint32_t now_ms) noexcept {
       switch_transport_mode(StickTransportMode::BleHid);
     } else if (ch == '3') {
       switch_transport_mode(StickTransportMode::EspNowTx);
-    } else if (ch == '4') {
-      switch_transport_mode(StickTransportMode::BleConfig);
     } else if (ch == 'i' || ch == 'I') {
       const tandem::StickId next_id = (g_stick_id == tandem::StickId::Left) ? tandem::StickId::Right : tandem::StickId::Left;
       set_stick_role(next_id, true);
     } else if (ch != '\r' && ch != '\n') {
-      Serial.printf("[stick] ERROR: unknown command '%c' (use t/m/1/2/3/4/i)\n", (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?');
+      Serial.printf("[stick] ERROR: unknown command '%c' (use t/m/1/2/3/i)\n", (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?');
     }
   }
-
-#if TANDEM_CAP_BLE
-  if (g_mode == StickTransportMode::BleConfig) {
-    char ble_cmd[tandem::config::kMaxCommandLength]{};
-    bool overflow = false;
-    while (g_ble_config_transport.pop_command(ble_cmd, sizeof(ble_cmd), overflow)) {
-      if (overflow) {
-        char err_resp[128]{};
-        const int n = std::snprintf(err_resp, sizeof(err_resp), "%s{\"v\":%u,\"cmd\":\"unknown\",\"ok\":false,\"err\":\"line_too_long\"}\n",
-                                    tandem::config::kResponsePrefix, static_cast<unsigned>(tandem::config::kProtocolVersion));
-        if (n > 0) {
-          g_ble_config_transport.send_response(err_resp, static_cast<size_t>(n));
-        }
-      } else {
-        handle_config_line(ble_cmd, ConfigChannel::Ble);
-      }
-    }
-  }
-#endif
 
 #if TANDEM_CAP_BLE
   if (g_mode == StickTransportMode::BleHid) {
@@ -656,7 +613,7 @@ void setup() {
   Serial.printf("Input      : %s\n", g_synthetic_enabled ? "SYNTHETIC" : "LIVE");
   Serial.printf("Config NVS : %s\n", tandem::hal::nvs_load_status_name(nvs_status));
   Serial.printf("Dev NVS    : %s\n", tandem::hal::nvs_load_status_name(dev_nvs_status));
-  Serial.println("Controls   : 't'/BOOT-short = LIVE<->SYNTH | 'm'/BOOT-long = next mode | '1'/'2'/'3'/'4' = USB/BLE/ESP-NOW/BLE-CFG | 'i' = L<->R");
+  Serial.println("Controls   : 't'/BOOT-short = LIVE<->SYNTH | 'm'/BOOT-long = next mode | '1'/'2'/'3' = USB/BLE/ESP-NOW | 'i' = L<->R");
 
   g_last_tx_us = micros();
   g_last_status_ms = millis();
@@ -720,13 +677,7 @@ void loop() {
     }
   }
 
-  bool ble_live_active = false;
 #if TANDEM_CAP_BLE
-  if (g_mode != StickTransportMode::BleConfig || !g_ble_config_transport.connected()) {
-    g_live_ble = false;
-  }
-  ble_live_active = g_live_ble;
-
   if (g_live_ble_webhid && (g_mode != StickTransportMode::BleHid || !g_ble_transport.connected() ||
                             static_cast<uint32_t>(now_ms - g_ble_webhid_last_rx_ms) >= kBleWebHidHeartbeatTimeoutMs)) {
     g_live_ble_webhid = false;
@@ -739,7 +690,7 @@ void loop() {
   webhid_live_active = g_live_webhid;
 #endif
 
-  if (g_live_serial || ble_live_active || webhid_live_active) {
+  if (g_live_serial || webhid_live_active) {
     if (static_cast<uint32_t>(now_ms - g_last_live_ms) >= kLiveStreamIntervalMs) {
       g_last_live_ms = now_ms;
       char resp[tandem::config::kMaxResponseLength]{};
@@ -748,11 +699,6 @@ void loop() {
         if (g_live_serial) {
           Serial.print(resp);
         }
-#if TANDEM_CAP_BLE
-        if (ble_live_active) {
-          g_ble_config_transport.send_live(resp, n);
-        }
-#endif
 #if TANDEM_CAP_NATIVE_USB
         if (webhid_live_active) {
           g_usb_transport.send_config_live(resp, n);

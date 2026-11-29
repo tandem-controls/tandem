@@ -29,7 +29,7 @@ enum class StickTransportMode : uint8_t {
   UsbHid = 0,
   BleHid = 1,
   EspNowTx = 2,
-  BleConfig = 3,
+  // 3 reserved (legacy BLE_CFG removed in #104)
 };
 
 enum class BaseOutputMode : uint8_t {
@@ -45,8 +45,6 @@ constexpr const char* stick_transport_mode_name(StickTransportMode mode) noexcep
       return "BLE_HID";
     case StickTransportMode::EspNowTx:
       return "ESPNOW_TX";
-    case StickTransportMode::BleConfig:
-      return "BLE_CFG";
   }
   return "UNKNOWN";
 }

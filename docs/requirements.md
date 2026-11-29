@@ -41,7 +41,7 @@ This document outlines the technical baseline requirements for the hardware, fir
 
 * **Primary Unified Config Transport (Vendor Raw HID / WebHID) & Fallbacks:**
   * **WebHID (Primary Unified Channel):** Expose a Vendor-Defined Raw HID Top-Level Collection (`Input`/`Output` reports only — avoiding HID Feature Reports due to OS Bluetooth stack bugs and latency) across native USB, BLE HID (HOGP), and the ESP-NOW Base Station config tunnel.
-  * **Secondary / Fallback Channels:** Retain **USB CDC Serial (WebSerial)** for scripting/debug console access and **custom BLE GATT (`BLE_CFG` / Web Bluetooth)** for unpaired or mobile/Android configuration.
+  * **Secondary / Fallback Channel:** Retain **USB CDC Serial (WebSerial)** for developer scripting, debug console access, and board recovery without switching wireless modes.
 * **Single-Pipe Binary Protocol, Telemetry & Capability Handshake:**
   * Support atomic parameter updates and host-paced offset-chunked bulk transfers (`READ_CHUNK`/`WRITE_CHUNK` + CRC-32), compact binary opt-in live telemetry guarded by a browser heartbeat timeout (3–5 s), live RAM tuning with explicit flash commit, and a hardware boot-time factory-recovery chord.
   * Implement a capability-driven handshake (`GET_CAPABILITIES` / `caps` reporting `device_role`, `max_profiles`, `feature_flags`, `input_groups`/`output_groups`) and reserve Protocol v2 OpCode ranges (`0x40–0x4F` Profiles, `0x50–0x5F` Node Graph/Layout, `0x60–0x6F` Dongle Proxy) for Post-1.0 features (Selectable Output Device Profiles and the Visual Node Graph & Dual-Stick Multi-Profile Engine).
