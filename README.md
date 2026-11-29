@@ -141,6 +141,7 @@ Tandem Controls builds on ideas proven across open-source controller and input t
 
 - [User Quick-Start Guide](docs/quickstart.md)
 - [Release HIL Smoke-Test Checklist](docs/hil_release_checklist.md)
+- [Configurator MCP Bridge (Browser HIL Testing)](docs/configurator_mcp.md)
 - [Technical Requirements](docs/requirements.md)
 - [C++ Coding Standard](docs/coding_standard.md)
 - [Development & Agent Guidelines](AGENTS.md)

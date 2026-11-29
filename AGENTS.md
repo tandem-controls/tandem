@@ -59,10 +59,12 @@
     - `tools/git_version.py` — PlatformIO `pre:` script (and CLI with `--print-version` / `--print-commit`) injecting `TANDEM_FW_VERSION` (exact Git tag SemVer or `<base>-dev+<sha>` fallback, with optional `TANDEM_FW_VERSION` env override) and `TANDEM_GIT_COMMIT` scoped solely to `firmware/lib/tandem_core/src/core_info.cpp` to preserve build caches.
     - `tools/merge_bin.py` — PlatformIO `post:` script on `[esp32_base]` registering `-t mergebin` to merge bootloader, partition table, `boot_app0`, and `firmware.bin` into a `0x0`-flashable `firmware-merged.bin` via `esptool merge-bin`.
     - `tools/format_coverage_summary.py` — Renders JUnit XML, `gcovr --json`, and PR diff coverage into a Markdown report for GitHub Actions step summaries and sticky PR comments.
+    - `tools/configurator_mcp/` — Zero-dependency Python 3 stdlib localhost MCP bridge (`server.py`, `bridge.js`, `test_server.py`) that serves `configurator/` on `127.0.0.1` and injects a token-gated dev bridge into `index.html` in memory for browser HIL testing without shipping MCP code in the release `configurator/` bundle ([docs/configurator_mcp.md](docs/configurator_mcp.md)).
   - `.clang-format` / `.editorconfig` — Authoritative C++17 formatting rules (Google style with 150-column limit) and cross-language editor defaults; detailed guidelines live in [docs/coding_standard.md](docs/coding_standard.md).
 - **Binary-bloat hygiene (Hardware & Mechanical):** Keep lightweight KiCad schematics/PCB sources (`hardware/`) and parametric CAD sources (`mechanical/`) in Git; publish compiled `.stl` mesh packs and manufacturing Gerber `.zip` archives as **GitHub Releases** assets rather than committing binary packs to Git.
 - **Defined environments & commands:**
   - C++ format check / auto-fix: `python tools/check_format.py` (`--fix` to format in-place, `--strict-version` to enforce the CI-pinned binary)
+  - Configurator MCP bridge unit tests: `python -m unittest discover -s tools/configurator_mcp -v`
   - Native unit tests: `pio test -d firmware -e native`
   - Native unit tests with coverage: `pio test -d firmware -e native_cov`
   - Unified capability-gated stick firmware (`firmware/src/apps/stick/` — USB HID, BLE HID with WebHID-over-HOGP config, and ESP-NOW TX with mutually exclusive radio teardown; optional `-DTANDEM_DEFAULT_TRANSPORT_MODE=0|1|2`, `-DTANDEM_STICK_SYNTHETIC_DEFAULT`): `pio run -d firmware -e esp32_s3_stick`, `pio run -d firmware -e esp32_wroom_stick` (Left) / `esp32_wroom_stick_right` (Right), `pio run -d firmware -e esp32_s2_stick`

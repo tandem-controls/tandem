@@ -82,6 +82,14 @@
     buttonsGrid: document.getElementById("buttons-grid"),
   };
 
+  let trafficTap = null;
+  function emitTraffic(transportLabel, dir, kind, data) {
+    if (!trafficTap) return;
+    try {
+      trafficTap({ ts: Date.now(), transport: transportLabel, dir, kind, data });
+    } catch (_) {}
+  }
+
   class SerialTransport {
     constructor(onMessage, onDisconnect) {
       this.label = "Serial";
@@ -96,9 +104,9 @@
       this.closing = false;
     }
 
-    async connect() {
+    async connect(existingPort = null) {
       this.closing = false;
-      this.port = await navigator.serial.requestPort();
+      this.port = existingPort || (await navigator.serial.requestPort());
       await this.port.open({ baudRate: 115200 });
       this.writer = this.port.writable.getWriter();
       this.readLoopPromise = this._readLoop();
@@ -143,6 +151,7 @@
         this.pending.set(expectedCmd, { resolve, reject, timer });
       });
       await this.writer.write(encoded);
+      emitTraffic(this.label, "tx", "cmd", cmdLine);
       return promise;
     }
 
@@ -175,8 +184,11 @@
                   this.pending.delete(waiterKey);
                   waiter.resolve(msg);
                 }
+                emitTraffic(this.label, "rx", msg.cmd === "live" ? "live" : "resp", msg);
                 this.onMessage(msg);
               } catch (_) {}
+            } else if (line.length > 0) {
+              emitTraffic(this.label, "rx", "serial", line);
             }
           }
         }
@@ -420,6 +432,7 @@
       ) {
         const msg = decodeBinaryLiveFrame(merged);
         if (msg) {
+          emitTraffic(this.label, "rx", "live_bin", msg);
           this.onMessage(msg);
         }
         return;
@@ -438,21 +451,25 @@
             waiter.resolve(msg);
           }
         }
+        emitTraffic(this.label, "rx", msg.cmd === "live" ? "live" : "resp", msg);
         this.onMessage(msg);
       } catch (_) {}
     }
 
-    async connect() {
+    async connect(existingDevice = null) {
       this.closing = false;
       this.maxOutPayloadBytes = null;
       this.reassemblers.clear();
-      const devices = await navigator.hid.requestDevice({
-        filters: [{ usagePage: HID_CONFIG_USAGE_PAGE, usage: HID_CONFIG_USAGE_APP }],
-      });
-      if (!devices || devices.length === 0) {
-        throw new Error("No WebHID device selected");
+      let dev = existingDevice;
+      if (!dev) {
+        const devices = await navigator.hid.requestDevice({
+          filters: [{ usagePage: HID_CONFIG_USAGE_PAGE, usage: HID_CONFIG_USAGE_APP }],
+        });
+        if (!devices || devices.length === 0) {
+          throw new Error("No WebHID device selected");
+        }
+        dev = devices[0];
       }
-      const dev = devices[0];
       const info = findHidConfigCollection(dev);
       if (!info) {
         throw new Error("Selected device does not expose a Tandem Controls WebHID collection");
@@ -567,6 +584,7 @@
 
       try {
         await writeTask;
+        emitTraffic(this.label, "tx", "cmd", cmdLine);
       } catch (err) {
         const waiter = this.pending.get(seq);
         if (waiter) {
@@ -597,6 +615,8 @@
     renderedLiveKey: "",
     gamepadRafId: null,
     expectedDisconnectNotice: "",
+    lastLiveMs: 0,
+    lastToast: { text: "", kind: "", visible: false },
   };
 
   const hasHid = "hid" in navigator;
@@ -607,11 +627,13 @@
   let transport = serialTransport;
 
   function showToast(text, kind = "ok") {
+    state.lastToast = { text: String(text), kind: String(kind), visible: true };
     els.toast.textContent = text;
     els.toast.className = `banner banner-${kind}`;
   }
 
   function clearToast() {
+    state.lastToast = { text: "", kind: "", visible: false };
     els.toast.className = "banner hidden";
   }
 
@@ -930,6 +952,7 @@
 
     if (msg.cmd === "live" && Array.isArray(msg.raw) && Array.isArray(msg.out)) {
       state.live = msg;
+      state.lastLiveMs = Date.now();
       if (msg.tlm) {
         state.tlm = { ...(state.tlm || {}), ...msg.tlm };
       }
@@ -1652,12 +1675,12 @@
     renderDigital();
   }
 
-  async function connectWith(selectedTransport) {
+  async function connectWith(selectedTransport, existingTarget = null) {
     clearToast();
     state.expectedDisconnectNotice = "";
     transport = selectedTransport;
     try {
-      await transport.connect();
+      await transport.connect(existingTarget);
       await refreshConfig();
       const lowBleMtu =
         transport === webHidTransport &&
@@ -1914,6 +1937,347 @@
   window.addEventListener("gamepaddisconnected", () => {
     state.renderedLiveKey = "";
     renderLiveCards();
+  });
+
+  function cloneJson(value) {
+    return value === undefined ? null : JSON.parse(JSON.stringify(value));
+  }
+
+  function snapshotDiagnostics() {
+    const out = {};
+    for (const [cardKey, diag] of state.diagByCard.entries()) {
+      const axes = [];
+      for (let i = 0; i < diag.axes.length; i++) {
+        axes.push({
+          axis: i,
+          sampleCount: diag.axes[i].length,
+          ...summarizeAxisWindow(diag.axes[i]),
+        });
+      }
+      out[cardKey] = {
+        axes,
+        circularity: computeCircularityStats(diag.sectors),
+      };
+    }
+    return out;
+  }
+
+  function snapshotGamepads() {
+    if (!hasGamepadApi) return [];
+    const pads = Array.from(navigator.getGamepads()).filter(Boolean);
+    return pads.map((gp) => {
+      const buttonsPressed = [];
+      for (let b = 0; b < gp.buttons.length; b++) {
+        if (gp.buttons[b]?.pressed) {
+          buttonsPressed.push(b);
+        }
+      }
+      const hat = decodeGamepadHat(gp);
+      return {
+        index: gp.index,
+        id: gp.id,
+        mapping: gp.mapping,
+        connected: Boolean(gp.connected),
+        axes: Array.from(gp.axes, (v) => (Number.isFinite(v) ? Number(v.toFixed(5)) : 0)),
+        buttonCount: gp.buttons.length,
+        buttonsPressed,
+        hat,
+        hatLabel: HAT_LABELS[hat] || String(hat),
+      };
+    });
+  }
+
+  function getConfiguratorState() {
+    return {
+      connected: state.connected,
+      transport: state.connected ? transport.label : null,
+      activeTab: state.activeTab,
+      liveSource: state.liveSource,
+      sweeping: state.sweeping,
+      streamHz: state.streamHz,
+      lastLiveMs: state.lastLiveMs,
+      caps: cloneJson(state.caps),
+      axes: cloneJson(state.axes),
+      tlm: cloneJson(state.tlm),
+      toast: { ...state.lastToast },
+      ui: {
+        hasHid,
+        hasSerial,
+        hasGamepadApi,
+        readonlyBannerVisible: !els.calibReadonlyBanner.classList.contains("hidden"),
+        unsupportedBannerVisible: !els.unsupported.classList.contains("hidden"),
+        showAllAxes: Boolean(els.chkShowAllAxes.checked),
+        showAllBtns: Boolean(els.chkShowAllBtns.checked),
+        visibleAxisIndices: state.connected ? getDeviceAxisIndices() : [],
+        visibleButtonIndices: state.connected ? getDeviceButtonIndices() : [],
+      },
+    };
+  }
+
+  function getLiveSnapshot() {
+    const hat = Number(state.live.hat ?? 0);
+    return {
+      timestampMs: Date.now(),
+      connected: state.connected,
+      transport: state.connected ? transport.label : null,
+      lastLiveMs: state.lastLiveMs,
+      streamHz: state.streamHz,
+      live: {
+        raw: Array.isArray(state.live.raw) ? state.live.raw.slice() : [],
+        out: Array.isArray(state.live.out) ? state.live.out.slice() : [],
+        btns: Number(state.live.btns ?? 0) >>> 0,
+        hat,
+        hatLabel: HAT_LABELS[hat] || String(hat),
+        synth: Boolean(state.live.synth),
+      },
+      tlm: cloneJson(state.tlm),
+      diagnostics: snapshotDiagnostics(),
+      gamepads: snapshotGamepads(),
+    };
+  }
+
+  async function sendConfiguratorCommand(cmdLine, expectedCmd, timeoutMs) {
+    if (!state.connected) {
+      throw new Error("Not connected to a Tandem Controls device");
+    }
+    const trimmed = String(cmdLine || "").trim();
+    if (!trimmed) {
+      throw new Error("Command line must not be empty");
+    }
+    const targetCmd = expectedCmd || trimmed.split(/\s+/)[0];
+    const started = performance.now();
+    const response = await transport.sendCommand(trimmed, targetCmd, timeoutMs);
+    return {
+      ok: true,
+      cmd: trimmed,
+      response: cloneJson(response),
+      latencyMs: Math.round(performance.now() - started),
+    };
+  }
+
+  async function runUiAction(action, params = {}) {
+    switch (action) {
+      case "switch_tab": {
+        const tab = params.tab === "calib" ? "calib" : "live";
+        switchTab(tab);
+        return { ok: true, activeTab: state.activeTab };
+      }
+      case "set_live_source": {
+        const source = params.source === "device" ? "device" : "gamepad";
+        if (source === "device" && !state.connected) {
+          throw new Error("Cannot switch to device live source while disconnected");
+        }
+        setLiveSource(source);
+        return { ok: true, liveSource: state.liveSource };
+      }
+      case "click_save":
+      case "click_reset":
+      case "click_disconnect":
+      case "click_center_all":
+      case "click_sweep_all":
+      case "click_apply_all":
+      case "click_reset_diag": {
+        const btnMap = {
+          click_save: els.btnSave,
+          click_reset: els.btnReset,
+          click_disconnect: els.btnDisconnect,
+          click_center_all: els.btnCenterAll,
+          click_sweep_all: els.btnSweepAll,
+          click_apply_all: els.btnApplyAll,
+          click_reset_diag: els.btnResetDiag,
+        };
+        const btn = btnMap[action];
+        if (!btn || btn.disabled) {
+          throw new Error(`Button '${action}' is currently disabled`);
+        }
+        btn.click();
+        return { ok: true, action };
+      }
+      case "set_show_all_axes": {
+        els.chkShowAllAxes.checked = Boolean(params.value);
+        els.chkShowAllAxes.dispatchEvent(new Event("change"));
+        return { ok: true, showAllAxes: els.chkShowAllAxes.checked };
+      }
+      case "set_show_all_btns": {
+        els.chkShowAllBtns.checked = Boolean(params.value);
+        els.chkShowAllBtns.dispatchEvent(new Event("change"));
+        return { ok: true, showAllBtns: els.chkShowAllBtns.checked };
+      }
+      case "set_stick_role": {
+        if (!state.connected || els.stickDevControls.classList.contains("hidden")) {
+          throw new Error("Stick role selector is not available");
+        }
+        const role = String(params.role || "");
+        if (!["L", "R"].includes(role)) {
+          throw new Error(`Invalid stick role '${role}'`);
+        }
+        els.selStickRole.value = role;
+        els.selStickRole.dispatchEvent(new Event("change"));
+        return { ok: true, role };
+      }
+      case "set_stick_mode": {
+        if (!state.connected || els.stickDevControls.classList.contains("hidden")) {
+          throw new Error("Stick mode selector is not available");
+        }
+        const mode = String(params.mode || "");
+        const allowed = Array.from(els.selStickMode.options, (o) => o.value);
+        if (!allowed.includes(mode)) {
+          throw new Error(`Unsupported stick mode '${mode}' (allowed: ${allowed.join(", ")})`);
+        }
+        els.selStickMode.value = mode;
+        els.selStickMode.dispatchEvent(new Event("change"));
+        return { ok: true, mode };
+      }
+      case "set_base_mode": {
+        if (!state.connected || els.baseDevControls.classList.contains("hidden")) {
+          throw new Error("Base station mode selector is not available");
+        }
+        const mode = String(params.mode || "");
+        if (!["DUAL", "COMBINED"].includes(mode)) {
+          throw new Error(`Invalid base mode '${mode}'`);
+        }
+        els.selBaseMode.value = mode;
+        els.selBaseMode.dispatchEvent(new Event("change"));
+        return { ok: true, mode };
+      }
+      case "set_axis_field": {
+        const axis = Number(params.axis);
+        const field = String(params.field || "");
+        const card = els.axesGrid.querySelector(`.axis-card[data-axis="${axis}"]`);
+        if (!card) {
+          throw new Error(`Axis card ${axis} is not rendered`);
+        }
+        const input = card.querySelector(`[data-field="${field}"]`);
+        if (!input) {
+          throw new Error(`Axis field '${field}' not found on axis ${axis}`);
+        }
+        if (input.type === "checkbox") {
+          input.checked = Boolean(params.value);
+        } else {
+          input.value = String(params.value);
+        }
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, axis, field, value: input.type === "checkbox" ? input.checked : input.value };
+      }
+      case "apply_axis": {
+        const axis = Number(params.axis);
+        if (!Number.isInteger(axis) || axis < 0 || axis > 7) {
+          throw new Error(`Invalid axis index '${params.axis}'`);
+        }
+        const applied = await applyAxis(axis);
+        return { ok: applied, axis };
+      }
+      default:
+        throw new Error(`Unknown UI action '${action}'`);
+    }
+  }
+
+  async function listKnownDevices() {
+    const hid = [];
+    if (hasHid) {
+      const devices = await navigator.hid.getDevices();
+      let idx = 0;
+      for (const dev of devices) {
+        if (!findHidConfigCollection(dev)) continue;
+        hid.push({
+          index: idx++,
+          vendorId: dev.vendorId,
+          productId: dev.productId,
+          productName: dev.productName || "",
+          opened: Boolean(dev.opened),
+        });
+      }
+    }
+    const serial = [];
+    if (hasSerial) {
+      const ports = await navigator.serial.getPorts();
+      ports.forEach((port, idx) => {
+        const info = typeof port.getInfo === "function" ? port.getInfo() : {};
+        serial.push({
+          index: idx,
+          usbVendorId: info.usbVendorId ?? null,
+          usbProductId: info.usbProductId ?? null,
+          opened: Boolean(port.readable || port.writable),
+        });
+      });
+    }
+    return { hid, serial };
+  }
+
+  async function connectKnown({ transport: kind, index = 0 } = {}) {
+    let targetKind = String(kind || "").toLowerCase();
+    if (targetKind === "webhid") targetKind = "hid";
+    if (!targetKind) {
+      const known = await listKnownDevices();
+      if (known.hid.length > 0) targetKind = "hid";
+      else if (known.serial.length > 0) targetKind = "serial";
+      else {
+        throw new Error(
+          "No previously authorized WebHID or WebSerial devices found. Click Connect once in the browser to grant permission."
+        );
+      }
+    }
+    if (targetKind !== "hid" && targetKind !== "serial") {
+      throw new Error(`Invalid transport '${kind}' (expected 'hid' or 'serial')`);
+    }
+
+    const idx = Number(index);
+    if (!Number.isInteger(idx) || idx < 0) {
+      throw new Error(`Invalid device index '${index}'`);
+    }
+
+    if (state.connected) {
+      stopWebHidHeartbeat();
+      try {
+        await transport.sendCommand("live 0", "live", 500);
+      } catch (_) {}
+      await transport.disconnect();
+      setConnectedUi(false);
+    }
+
+    if (targetKind === "hid") {
+      if (!hasHid) throw new Error("WebHID is not supported in this browser");
+      const devices = (await navigator.hid.getDevices()).filter((d) => findHidConfigCollection(d));
+      if (idx >= devices.length) {
+        throw new Error(
+          `No authorized WebHID device at index ${idx} (${devices.length} available). Click Connect WebHID once to grant permission.`
+        );
+      }
+      await connectWith(webHidTransport, devices[idx]);
+    } else {
+      if (!hasSerial) throw new Error("WebSerial is not supported in this browser");
+      const ports = await navigator.serial.getPorts();
+      if (idx >= ports.length) {
+        throw new Error(
+          `No authorized WebSerial port at index ${idx} (${ports.length} available). Click Connect Serial once to grant permission.`
+        );
+      }
+      await connectWith(serialTransport, ports[idx]);
+    }
+
+    if (!state.connected) {
+      throw new Error(state.lastToast.text || "Connection failed");
+    }
+    return { ok: true, state: getConfiguratorState() };
+  }
+
+  function setTrafficTap(fn) {
+    if (fn !== null && typeof fn !== "function") {
+      throw new TypeError("Traffic tap must be a function or null");
+    }
+    trafficTap = fn;
+  }
+
+  window.TandemConfigurator = Object.freeze({
+    version: 1,
+    getState: getConfiguratorState,
+    getLiveSnapshot,
+    listKnownDevices,
+    connectKnown,
+    sendCommand: sendConfiguratorCommand,
+    uiAction: runUiAction,
+    setTrafficTap,
   });
 
   if (!hasHid && !hasSerial) {
