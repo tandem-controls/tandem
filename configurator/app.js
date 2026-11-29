@@ -3,11 +3,6 @@
   "use strict";
 
   const RESPONSE_PREFIX = "@TANDEM ";
-  const BLE_SERVICE_UUID = "7a4e0001-6f72-4d61-9c2a-54414e44454d";
-  const BLE_CMD_CHAR_UUID = "7a4e0002-6f72-4d61-9c2a-54414e44454d";
-  const BLE_RESP_CHAR_UUID = "7a4e0003-6f72-4d61-9c2a-54414e44454d";
-  const BLE_LIVE_CHAR_UUID = "7a4e0004-6f72-4d61-9c2a-54414e44454d";
-  const BLE_WRITE_CHUNK_BYTES = 20;
   const HID_CONFIG_USAGE_PAGE = 0xFF54;
   const HID_CONFIG_USAGE_APP = 0x004D;
   const HID_FRAME_MAGIC = 0x54;
@@ -33,7 +28,7 @@
   const WEBHID_LIVE_HEARTBEAT_MS = 1500;
   const AXIS_NAMES = ["X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial"];
   const HAT_LABELS = ["Centered", "N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-  const STICK_MODES = ["USB_HID", "BLE_HID", "ESPNOW_TX", "BLE_CFG"];
+  const STICK_MODES = ["USB_HID", "BLE_HID", "ESPNOW_TX"];
   const NOISE_WINDOW_SIZE = 60;
   const CIRCULARITY_SECTORS = 36;
 
@@ -42,7 +37,6 @@
     toast: document.getElementById("status-toast"),
     btnConnectHid: document.getElementById("btn-connect-hid"),
     btnConnect: document.getElementById("btn-connect"),
-    btnConnectBle: document.getElementById("btn-connect-ble"),
     btnDisconnect: document.getElementById("btn-disconnect"),
     btnReset: document.getElementById("btn-reset"),
     btnSave: document.getElementById("btn-save"),
@@ -198,163 +192,6 @@
           this.onDisconnect();
         }
       }
-    }
-  }
-
-  class BleTransport {
-    constructor(onMessage, onDisconnect) {
-      this.label = "BLE";
-      this.pillKey = "BLE_CFG";
-      this.onMessage = onMessage;
-      this.onDisconnect = onDisconnect;
-      this.device = null;
-      this.server = null;
-      this.cmdChar = null;
-      this.respChar = null;
-      this.liveChar = null;
-      this.pending = new Map();
-      this.closing = false;
-      this.respBuf = "";
-      this.liveBuf = "";
-      this.decoder = new TextDecoder();
-      this.writeQueue = Promise.resolve();
-      this._onDisconnected = () => {
-        if (!this.closing) {
-          this._rejectPending("Disconnected");
-          this.onDisconnect();
-        }
-      };
-      this._onRespNotify = (ev) => {
-        this.respBuf = this._consumeChunk(this.respBuf, ev.target.value, true);
-      };
-      this._onLiveNotify = (ev) => {
-        this.liveBuf = this._consumeChunk(this.liveBuf, ev.target.value, false);
-      };
-    }
-
-    _rejectPending(reason) {
-      for (const [, waiter] of this.pending) {
-        clearTimeout(waiter.timer);
-        waiter.reject(new Error(reason));
-      }
-      this.pending.clear();
-    }
-
-    _consumeChunk(buf, dataView, resolvePending) {
-      const text = this.decoder.decode(dataView, { stream: true });
-      let combined = buf + text;
-      let idx;
-      while ((idx = combined.indexOf("\n")) >= 0) {
-        const line = combined.slice(0, idx).replace(/\r$/, "");
-        combined = combined.slice(idx + 1);
-        if (line.startsWith(RESPONSE_PREFIX)) {
-          try {
-            const msg = JSON.parse(line.slice(RESPONSE_PREFIX.length));
-            if (resolvePending) {
-              let waiter = this.pending.get(msg.cmd);
-              let waiterKey = msg.cmd;
-              if (!waiter && msg.cmd === "unknown" && msg.ok === false && this.pending.size === 1) {
-                waiterKey = this.pending.keys().next().value;
-                waiter = this.pending.get(waiterKey);
-              }
-              if (waiter) {
-                clearTimeout(waiter.timer);
-                this.pending.delete(waiterKey);
-                waiter.resolve(msg);
-              }
-            }
-            this.onMessage(msg);
-          } catch (_) {}
-        }
-      }
-      return combined;
-    }
-
-    async connect() {
-      this.closing = false;
-      this.respBuf = "";
-      this.liveBuf = "";
-      this.device = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [BLE_SERVICE_UUID] }],
-      });
-      this.device.addEventListener("gattserverdisconnected", this._onDisconnected);
-      this.server = await this.device.gatt.connect();
-      const service = await this.server.getPrimaryService(BLE_SERVICE_UUID);
-      this.cmdChar = await service.getCharacteristic(BLE_CMD_CHAR_UUID);
-      this.respChar = await service.getCharacteristic(BLE_RESP_CHAR_UUID);
-      this.liveChar = await service.getCharacteristic(BLE_LIVE_CHAR_UUID);
-
-      this.respChar.addEventListener("characteristicvaluechanged", this._onRespNotify);
-      this.liveChar.addEventListener("characteristicvaluechanged", this._onLiveNotify);
-      await this.respChar.startNotifications();
-      await this.liveChar.startNotifications();
-    }
-
-    async disconnect() {
-      this.closing = true;
-      this._rejectPending("Disconnected");
-      try {
-        if (this.respChar) {
-          this.respChar.removeEventListener("characteristicvaluechanged", this._onRespNotify);
-          await this.respChar.stopNotifications();
-        }
-      } catch (_) {}
-      try {
-        if (this.liveChar) {
-          this.liveChar.removeEventListener("characteristicvaluechanged", this._onLiveNotify);
-          await this.liveChar.stopNotifications();
-        }
-      } catch (_) {}
-      try {
-        if (this.device) {
-          this.device.removeEventListener("gattserverdisconnected", this._onDisconnected);
-          if (this.device.gatt && this.device.gatt.connected) {
-            this.device.gatt.disconnect();
-          }
-        }
-      } catch (_) {}
-      this.device = null;
-      this.server = null;
-      this.cmdChar = null;
-      this.respChar = null;
-      this.liveChar = null;
-    }
-
-    async sendCommand(cmdLine, expectedCmd, timeoutMs = 4000) {
-      if (!this.cmdChar) {
-        throw new Error("Not connected");
-      }
-      const encoded = new TextEncoder().encode(`$TANDEM ${cmdLine}\n`);
-      const promise = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pending.delete(expectedCmd);
-          reject(new Error(`Timeout waiting for '${expectedCmd}'`));
-        }, timeoutMs);
-        this.pending.set(expectedCmd, { resolve, reject, timer });
-      });
-
-      this.writeQueue = this.writeQueue.then(async () => {
-        for (let off = 0; off < encoded.length; off += BLE_WRITE_CHUNK_BYTES) {
-          const slice = encoded.slice(off, off + BLE_WRITE_CHUNK_BYTES);
-          if (this.cmdChar.properties.writeWithoutResponse) {
-            await this.cmdChar.writeValueWithoutResponse(slice);
-          } else {
-            await this.cmdChar.writeValueWithResponse(slice);
-          }
-        }
-      });
-
-      try {
-        await this.writeQueue;
-      } catch (err) {
-        const waiter = this.pending.get(expectedCmd);
-        if (waiter) {
-          clearTimeout(waiter.timer);
-          this.pending.delete(expectedCmd);
-        }
-        throw err;
-      }
-      return promise;
     }
   }
 
@@ -764,11 +601,9 @@
 
   const hasHid = "hid" in navigator;
   const hasSerial = "serial" in navigator;
-  const hasBle = "bluetooth" in navigator;
   const hasGamepadApi = "getGamepads" in navigator;
   const webHidTransport = new WebHidTransport(handleMessage, handleUnexpectedDisconnect);
   const serialTransport = new SerialTransport(handleMessage, handleUnexpectedDisconnect);
-  const bleTransport = new BleTransport(handleMessage, handleUnexpectedDisconnect);
   let transport = serialTransport;
 
   function showToast(text, kind = "ok") {
@@ -953,9 +788,7 @@
         if (isMode) classes.push("active");
         if (isLink && !isMode) classes.push("active-link");
         pill.className = classes.join(" ");
-        if (isMode && isLink) {
-          pill.title = "Active mode & configurator transport";
-        } else if (isMode) {
+        if (isMode) {
           pill.title = "Active device mode";
         } else if (isLink) {
           pill.title = "Active configurator transport";
@@ -1034,7 +867,6 @@
     const cfgAllowed = connected && state.caps?.cfg !== false;
     els.btnConnectHid.disabled = connected || !hasHid;
     els.btnConnect.disabled = connected || !hasSerial;
-    els.btnConnectBle.disabled = connected || !hasBle;
     els.btnDisconnect.disabled = !connected;
     els.btnReset.disabled = !connected;
     els.btnSave.disabled = !cfgAllowed;
@@ -1449,7 +1281,7 @@
     if (pads.length === 0) {
       if (state.renderedLiveKey !== "gp-empty") {
         state.renderedLiveKey = "gp-empty";
-        els.liveCardsContainer.innerHTML = `<p class="muted">No active browser Gamepad detected yet. Plug in or pair a USB/BLE controller and press any button or move a stick to wake Chrome/Edge's Gamepad API, or connect above via <strong>Connect WebHID</strong> / <strong>Connect Serial</strong> / <strong>Connect BLE</strong>.</p>`;
+        els.liveCardsContainer.innerHTML = `<p class="muted">No active browser Gamepad detected yet. Plug in or pair a USB/BLE controller and press any button or move a stick to wake Chrome/Edge's Gamepad API, or connect above via <strong>Connect WebHID</strong> / <strong>Connect Serial</strong>.</p>`;
       }
       return;
     }
@@ -1616,7 +1448,7 @@
 
   function renderAxes() {
     if (!state.caps || state.axes.length === 0) {
-      els.axesGrid.innerHTML = `<p class="muted">Connect a Tandem Controls stick over USB (<strong>WebHID</strong> or <strong>WebSerial</strong>) or BLE (<code>BLE_CFG</code> mode — no OS Bluetooth pairing needed).</p>`;
+      els.axesGrid.innerHTML = `<p class="muted">Connect a Tandem Controls stick over USB or paired <code>BLE_HID</code> (<strong>WebHID</strong> or <strong>WebSerial</strong>).</p>`;
       return;
     }
     if (state.caps.cfg === false) {
@@ -1864,7 +1696,6 @@
 
   els.btnConnectHid.addEventListener("click", () => connectWith(webHidTransport));
   els.btnConnect.addEventListener("click", () => connectWith(serialTransport));
-  els.btnConnectBle.addEventListener("click", () => connectWith(bleTransport));
 
   els.btnDisconnect.addEventListener("click", async () => {
     stopWebHidHeartbeat();
@@ -1979,23 +1810,13 @@
   els.selStickMode.addEventListener("change", async () => {
     const nextMode = els.selStickMode.value;
     const prevMode = state.caps?.mode;
-    const expectBleClose = transport === bleTransport && nextMode !== "BLE_CFG";
     const rebootMsg = `Stick saved ${nextMode} and is rebooting to release BLE. Reconnect once ready.`;
-    if (expectBleClose) {
-      state.expectedDisconnectNotice = `Stick saved ${nextMode} and switched modes (BLE Config session closed).`;
-    }
     try {
       const res = await transport.sendCommand(`mode ${nextMode}`, "mode");
       if (!res.ok) {
         state.expectedDisconnectNotice = "";
         if (prevMode) els.selStickMode.value = prevMode;
         showToast(`Mode change rejected: ${res.err}`, "err");
-        return;
-      }
-      if (expectBleClose) {
-        const msg = `Stick saved ${nextMode} and is switching modes (BLE Config session closing).`;
-        state.expectedDisconnectNotice = msg;
-        showToast(msg, "warn");
         return;
       }
       if (res.reboot && transport === webHidTransport) {
@@ -2017,13 +1838,9 @@
       }
       showToast(`Transport mode saved (${res.mode || nextMode}).`, "ok");
     } catch (err) {
-      if (expectBleClose && err.message === "Disconnected") {
-        showToast(`Stick saved ${nextMode} and switched modes (BLE Config session closed).`, "warn");
-      } else {
-        state.expectedDisconnectNotice = "";
-        if (prevMode) els.selStickMode.value = prevMode;
-        showToast(`Mode change failed: ${err.message}`, "err");
-      }
+      state.expectedDisconnectNotice = "";
+      if (prevMode) els.selStickMode.value = prevMode;
+      showToast(`Mode change failed: ${err.message}`, "err");
     }
   });
 
@@ -2099,12 +1916,11 @@
     renderLiveCards();
   });
 
-  if (!hasHid && !hasSerial && !hasBle) {
+  if (!hasHid && !hasSerial) {
     els.unsupported.classList.remove("hidden");
   }
   els.btnConnectHid.disabled = !hasHid;
   els.btnConnect.disabled = !hasSerial;
-  els.btnConnectBle.disabled = !hasBle;
   switchTab("live");
   renderLiveCards();
 })();

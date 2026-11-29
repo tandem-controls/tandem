@@ -47,13 +47,11 @@ Boards Tested   : <e.g. ESP32-S2 Mini, ESP32-WROOM x2, ESP32-S3 DevKitC-1>
 
 ---
 
-## 3. `ESP32-WROOM` `BLE_HID` & `BLE_CFG` (`esp32_wroom_stick` / `esp32_wroom_stick_right`)
+## 3. `ESP32-WROOM` `BLE_HID` (`esp32_wroom_stick` / `esp32_wroom_stick_right`)
 
 - [ ] Flash Left (`esp32_wroom_stick`) and Right (`esp32_wroom_stick_right`) boards; confirm boot banners (`BLE Name : TANDEM-BLE-XXXX`, `Stick ID : LEFT (1)` / `RIGHT (2)`).
 - [ ] **`BLE_HID` gameplay + WebHID-over-HOGP check:** Pair `TANDEM-BLE-XXXX` in OS Bluetooth settings *(if upgrading an already-paired stick, run one-time OS **Remove device → Re-pair** so Windows refreshes the cached GATT Report Map)*, open `joy.cpl` and Web Configurator (**Browser Gamepad API**). Click **Connect WebHID** while remaining in `BLE_HID` mode, verify `caps` (`"WEBHID"`), **Device Stream** binary live telemetry (~30 Hz single-chunk / ~10 Hz low-MTU fallback) + `5 s` auto-timeout on close, axis calibration edit + **Save to Flash**, NVS persistence across power-cycle, and simultaneous smooth Joystick HID reporting in `joy.cpl` over >= 60 s.
-- [ ] **`BLE_CFG` radio teardown & Web Bluetooth:** Long-press `BOOT` until mode reaches `BLE_CFG` (or send serial `'4'`); verify `BLE_HID` disconnects cleanly and board advertises `TANDEM-CFG-XXXX`.
-- [ ] Without pairing `TANDEM-CFG-...` in OS Bluetooth settings, click **Connect BLE** in Chrome/Edge; verify **Role**, **Board**, **Firmware**, **Device Stream**, calibration sliders, and **Apply All Axes** work cleanly.
-- [ ] Switch `BLE_CFG` -> `BLE_HID` (long-press `BOOT` twice on WROOM, passing `ESPNOW_TX`) and confirm clean radio teardown/re-init and automatic reconnection to paired host with zero crash/brownout.
+- [ ] Switch `BLE_HID` -> `ESPNOW_TX` -> `BLE_HID` (`BOOT` long-press or serial `m`/`3`/`2`) and confirm clean reboot on leaving `BLE_HID`, clean ESP-NOW startup, and automatic reconnection to the paired host upon returning to `BLE_HID` with zero crash/brownout.
 
 ---
 
@@ -81,7 +79,7 @@ Boards Tested   : <e.g. ESP32-S2 Mini, ESP32-WROOM x2, ESP32-S3 DevKitC-1>
 
 ## 5. NVS Persistence Across Power Cycles
 
-- [ ] Connect a stick (`ESP32-S2` over **WebHID**/`WebSerial`, and `ESP32-WROOM` over **`BLE_CFG`**/`WebSerial`) in the Web Configurator.
+- [ ] Connect a stick (`ESP32-S2` over **WebHID**/`WebSerial`, and `ESP32-WROOM` over **WebHID** in `BLE_HID` mode / `WebSerial`) in the Web Configurator.
 - [ ] Capture center (**Capture Center (All)**), sweep min/max (**Start Min/Max Sweep**), set distinct non-default parameters (e.g., deadzone `0.12`, expo `0.40`, invert toggled on Axis 0), click **Apply All Axes**, then click **Save to Flash**.
 - [ ] Disconnect USB and remove all power for >= **5 seconds**, then reconnect.
 - [ ] Confirm serial boot banner prints `Config NVS : loaded` and reading config in Web Configurator (`get`) matches every saved calibration, deadzone, invert, and curve value verbatim.
@@ -95,7 +93,7 @@ Boards Tested   : <e.g. ESP32-S2 Mini, ESP32-WROOM x2, ESP32-S3 DevKitC-1>
 *(Run whenever `ESP32-S3` hardware is on the bench.)*
 
 - [ ] Flash `esp32_s3_stick` merged binary at `0x0` (confirms `0x0000` S3 bootloader offset); verify `USB_HID` + WebHID enumeration.
-- [ ] Cycle all 4 stick modes (`USB_HID` -> `BLE_HID` -> `ESPNOW_TX` -> `BLE_CFG` -> `USB_HID`) via `BOOT` long-press and confirm clean radio transitions and NVS save/load.
+- [ ] Cycle all 3 stick modes (`USB_HID` -> `BLE_HID` -> `ESPNOW_TX` -> `USB_HID`) via `BOOT` long-press and confirm clean radio transitions and NVS save/load.
 - [ ] Flash `esp32_s3_base_station` merged binary at `0x0` and verify ESP-NOW Dual HID RX + WebHID telemetry.
 
 ---

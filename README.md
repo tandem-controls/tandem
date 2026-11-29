@@ -13,7 +13,7 @@ An open-source, modular controller platform for **single-stick, HOTAS, HOSAS, an
 
 ## Why Tandem Controls?
 
-- **Zero-Install Browser Tooling ([Tandem Configurator](https://tandem-controls.github.io/tandem/)):** Calibrate axes, tune center/edge deadzones and response curves, inspect live ADC noise/circularity, and run `joy.cpl`-style Gamepad API tests directly in Chrome/Edge over **WebHID**, **WebSerial**, or **Web Bluetooth** (`configurator/`).
+- **Zero-Install Browser Tooling ([Tandem Configurator](https://tandem-controls.github.io/tandem/)):** Calibrate axes, tune center/edge deadzones and response curves, inspect live ADC noise/circularity, and run `joy.cpl`-style Gamepad API tests directly in Chrome/Edge over **WebHID** (wired USB or paired `BLE_HID`) or **WebSerial** (`configurator/`).
 - **Multi-Transport Connectivity:** Unified capability-gated firmware (`firmware/src/apps/stick/` and `firmware/src/apps/base_station/`) supporting wired USB HID (`Mode C`), direct BLE HID (`Mode A`), and low-latency ESP-NOW + USB Base Station (`Mode B`, up to `1000 Hz` USB HID) with strictly mutually exclusive wireless radio teardown.
 - **Flexible Rig & Stick Mapping:** Supports standalone single-stick or custom controller setups as well as matched dual-stick HOSAS/HOTAS rigs (`Dual 2x` independent gamepads or `Combined 1x` USB HID via the Base Station).
 - **MCU-Portable C++17 Core (`firmware/lib/tandem_core/`):** Hardware- and transport-independent Stage 1/Stage 2 input shaping, CRC-32-validated NVS persistence, binary wire codecs, and failsafe logic verified by native host unit tests (`pio test -d firmware -e native`). Final MCU selection remains open (**ESP32-S3** is a leading candidate alongside active **ESP32-S2** and **ESP32-WROOM** prototyping targets).
@@ -26,7 +26,7 @@ An open-source, modular controller platform for **single-stick, HOTAS, HOSAS, an
 | **Mode A** | Direct BLE HID gamepad to PC | BLE | `ESP32-WROOM` |
 | **Mode B** | Low-latency ESP-NOW + USB Base Station *(up to 1000 Hz USB HID)* | Wi-Fi / ESP-NOW + Native USB *(base)* | `ESP32-WROOM` -> `ESP32-S2` |
 | **Mode C** | Wired USB HID gamepad | Native USB | `ESP32-S2` |
-| **Config** | WebHID, USB CDC (`WebSerial`), & BLE GATT (`Web Bluetooth`) + NVS persistence | USB / BLE + NVS | `ESP32-S2`, `ESP32-WROOM`, `ESP32-S3` |
+| **Config** | **WebHID** (USB & paired `BLE_HID` HOGP) + USB CDC (`WebSerial`) + NVS persistence | USB / BLE + NVS | `ESP32-S2`, `ESP32-WROOM`, `ESP32-S3` |
 
 ---
 
@@ -62,8 +62,7 @@ tandem/
 > [!TIP]
 > **New to Tandem Controls?** Start with the **[User Quick-Start Guide](docs/quickstart.md)** for prebuilt `0x0` flashing, board pinouts, `BOOT` button controls, mode switching, and calibration.
 >
-> **Tandem Configurator:** **[Open Live Configurator (`tandem-controls.github.io/tandem`)](https://tandem-controls.github.io/tandem/)** — Zero-install browser tool (Chrome / Edge) for live stick inspection, axis calibration, deadzones, response curves, and flash saving over **USB (`WebHID` / `WebSerial`)** or **BLE (`BLE_CFG` / Web Bluetooth)**.
-> For **BLE**, switch the stick to `BLE_CFG` (`'4'` on serial or `BOOT` long-press) and click **Connect BLE** directly in Chrome/Edge — **do not** pair `TANDEM-CFG-...` in Windows Bluetooth Settings.
+> **Tandem Configurator:** **[Open Live Configurator (`tandem-controls.github.io/tandem`)](https://tandem-controls.github.io/tandem/)** — Zero-install browser tool (Chrome / Edge) for live stick inspection, axis calibration, deadzones, response curves, and flash saving over **WebHID** (wired USB or OS-paired `BLE_HID`) or **WebSerial**.
 > Testing local edits? Run `python configurator/serve.py` and open `http://localhost:8000/`.
 
 ### Prerequisites
@@ -91,7 +90,7 @@ pio run -d firmware -e esp32_s3_base_station
 pio run -d firmware -e esp32_s2_stick -t upload
 pio device monitor -d firmware -b 115200   # add -p <PORT> if multiple boards are connected
 
-# Serve Tandem Configurator locally for Chrome/Edge testing (WebSerial & Web Bluetooth)
+# Serve Tandem Configurator locally for Chrome/Edge testing (WebHID & WebSerial)
 python configurator/serve.py
 ```
 

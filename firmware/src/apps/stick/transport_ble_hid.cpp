@@ -206,16 +206,8 @@ bool BleHidTransport::init_ble_stack() noexcept {
   if (!BLEDevice::init(device_name_)) {
     return false;
   }
-#if defined(CONFIG_NIMBLE_ENABLED)
-  BLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
-#endif
   BLEDevice::setMTU(kBleMtuBytes);
 
-  // Work around Arduino-ESP32 BLESecurity retaining static state (including
-  // Bluedroid's m_authCompleteSemaphore) across BLEDevice::deinit() and
-  // disconnects where ESP_GAP_BLE_AUTH_CMPL_EVT never fired.
-  BLESecurity::signalAuthenticationComplete();
-  BLESecurity::resetSecurity();
   BLESecurity::setForceAuthentication(true);
   BLESecurity::setAuthenticationMode(true, false, true);
   BLESecurity::setCapability(ESP_IO_CAP_NONE);
@@ -325,8 +317,6 @@ void BleHidTransport::stop() noexcept {
     g_config_in_report = nullptr;
     g_config_out_report = nullptr;
     BLEDevice::deinit(false);
-    BLESecurity::signalAuthenticationComplete();
-    BLESecurity::resetSecurity();
     stack_initialized_ = false;
   }
   portENTER_CRITICAL(&g_ble_mux);

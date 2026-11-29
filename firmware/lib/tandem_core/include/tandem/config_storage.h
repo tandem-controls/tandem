@@ -78,7 +78,7 @@ const char* config_decode_result_name(ConfigDecodeResult result) noexcept;
 //     [4..5]   schema_version (uint16_t LE, kDeviceSettingsStorageVersion = 1)
 //     [6..7]   reserved (uint16_t LE, 0)
 //   Payload (4 bytes):
-//     [8]      transport_mode (uint8_t: 0 = UsbHid, 1 = BleHid, 2 = EspNowTx, 3 = BleConfig)
+//     [8]      transport_mode (uint8_t: 0 = UsbHid, 1 = BleHid, 2 = EspNowTx; 3 reserved/legacy)
 //     [9]      stick_id (uint8_t: 1 = Left, 2 = Right)
 //     [10]     base_mode (uint8_t: 0 = Dual, 1 = Combined)
 //     [11]     reserved (uint8_t, 0)
@@ -115,8 +115,7 @@ static_assert(sizeof(PersistedDeviceSettingsBlob) == kPersistedDeviceSettingsByt
 static_assert(kPersistedDeviceSettingsBytes == 16U, "PersistedDeviceSettingsBlob v1 layout must be exactly 16 bytes");
 
 constexpr bool is_valid_transport_mode(StickTransportMode mode) noexcept {
-  return mode == StickTransportMode::UsbHid || mode == StickTransportMode::BleHid || mode == StickTransportMode::EspNowTx ||
-         mode == StickTransportMode::BleConfig;
+  return mode == StickTransportMode::UsbHid || mode == StickTransportMode::BleHid || mode == StickTransportMode::EspNowTx;
 }
 
 constexpr bool is_valid_stick_id(StickId id) noexcept {
@@ -136,7 +135,6 @@ constexpr bool is_transport_mode_supported(StickTransportMode mode, const BoardT
     case StickTransportMode::UsbHid:
       return caps.has_native_usb;
     case StickTransportMode::BleHid:
-    case StickTransportMode::BleConfig:
       return caps.has_ble;
     case StickTransportMode::EspNowTx:
       return caps.has_espnow;

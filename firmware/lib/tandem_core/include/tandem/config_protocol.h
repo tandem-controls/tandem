@@ -18,7 +18,7 @@ inline constexpr size_t kMaxResponseLength = 1024;
 inline constexpr uint8_t kTransportMaskUsbHid = 1u << 0;
 inline constexpr uint8_t kTransportMaskBleHid = 1u << 1;
 inline constexpr uint8_t kTransportMaskEspNowTx = 1u << 2;
-inline constexpr uint8_t kTransportMaskBleConfig = 1u << 3;
+// 1u << 3 reserved (legacy BLE_CFG removed in #104)
 inline constexpr uint8_t kTransportMaskEspNowRx = 1u << 4;
 inline constexpr uint8_t kTransportMaskUsbSerial = 1u << 5;
 inline constexpr uint8_t kTransportMaskWebHid = 1u << 6;

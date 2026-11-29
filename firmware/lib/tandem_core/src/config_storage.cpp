@@ -211,11 +211,10 @@ DeviceSettings clamp_device_settings(const DeviceSettings& settings, const Board
     if (is_valid_transport_mode(defaults.transport_mode) && is_transport_mode_supported(defaults.transport_mode, caps)) {
       clamped.transport_mode = defaults.transport_mode;
     } else {
-      constexpr StickTransportMode kFallbackOrder[4] = {
+      constexpr StickTransportMode kFallbackOrder[3] = {
           StickTransportMode::UsbHid,
           StickTransportMode::BleHid,
           StickTransportMode::EspNowTx,
-          StickTransportMode::BleConfig,
       };
       clamped.transport_mode = StickTransportMode::UsbHid;
       for (const StickTransportMode candidate : kFallbackOrder) {
