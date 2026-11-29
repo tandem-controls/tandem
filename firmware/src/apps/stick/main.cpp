@@ -59,6 +59,8 @@ constexpr uint8_t kPeerMac[6] = TANDEM_ESPNOW_PEER_MAC;
 
 constexpr uint32_t kStatusIntervalMs = 2000;
 constexpr uint32_t kLiveStreamIntervalMs = 33;
+constexpr uint32_t kBleWebHidLiveLowMtuIntervalMs = 100;
+constexpr uint32_t kBleWebHidHeartbeatTimeoutMs = 5000;
 constexpr uint32_t kLedSynthIntervalMs = 250;
 constexpr uint32_t kLedLiveIntervalMs = 1000;
 constexpr uint32_t kUsbSerialWaitMs = 1500;
@@ -94,6 +96,10 @@ bool g_synthetic_enabled = false;
 uint32_t g_last_tx_us = 0;
 uint32_t g_last_status_ms = 0;
 uint32_t g_last_live_ms = 0;
+uint32_t g_last_ble_live_ms = 0;
+#if TANDEM_CAP_BLE
+uint32_t g_ble_webhid_last_rx_ms = 0;
+#endif
 uint32_t g_last_led_ms = 0;
 uint32_t g_rate_window_ms = 0;
 uint32_t g_sample_count = 0;
@@ -104,11 +110,13 @@ bool g_led_state = false;
 bool g_live_serial = false;
 bool g_live_ble = false;
 bool g_live_webhid = false;
+bool g_live_ble_webhid = false;
 
 enum class ConfigChannel : uint8_t {
   Serial = 0,
   Ble = 1,
-  WebHid = 2,
+  UsbWebHid = 2,
+  BleWebHid = 3,
 };
 
 char g_cmd_buf[tandem::config::kMaxCommandLength]{};
@@ -173,7 +181,7 @@ StickTransport* transport_for_mode(StickTransportMode mode) noexcept {
 tandem::config::DeviceCapabilities build_capabilities() noexcept;
 
 void emit_unsolicited_caps_if_streaming() noexcept {
-  if (!g_live_serial && !g_live_webhid) {
+  if (!g_live_serial && !g_live_webhid && !g_live_ble_webhid) {
     return;
   }
   char resp[tandem::config::kMaxResponseLength]{};
@@ -185,6 +193,11 @@ void emit_unsolicited_caps_if_streaming() noexcept {
 #if TANDEM_CAP_NATIVE_USB
     if (g_live_webhid) {
       g_usb_transport.send_config_response(0U, resp, n);
+    }
+#endif
+#if TANDEM_CAP_BLE
+    if (g_live_ble_webhid) {
+      g_ble_transport.send_config_response(0U, resp, n);
     }
 #endif
   }
@@ -232,6 +245,7 @@ void switch_transport_mode(StickTransportMode target, bool persist = true) noexc
   }
   // BLE live streaming stops across radio teardown, while USB Serial stays connected.
   g_live_ble = false;
+  g_live_ble_webhid = false;
   g_mode = target;
   g_transport = transport_for_mode(g_mode);
   const bool ok = (g_transport != nullptr) && g_transport->start();
@@ -310,7 +324,7 @@ tandem::config::DeviceCapabilities build_capabilities() noexcept {
     transports_mask |= tandem::config::kTransportMaskUsbHid | tandem::config::kTransportMaskWebHid;
   }
   if constexpr (tandem::board::kHasBle) {
-    transports_mask |= tandem::config::kTransportMaskBleHid | tandem::config::kTransportMaskBleConfig;
+    transports_mask |= tandem::config::kTransportMaskBleHid | tandem::config::kTransportMaskBleConfig | tandem::config::kTransportMaskWebHid;
   }
   if constexpr (tandem::board::kHasEspNow) {
     transports_mask |= tandem::config::kTransportMaskEspNowTx;
@@ -319,6 +333,11 @@ tandem::config::DeviceCapabilities build_capabilities() noexcept {
 
   const tandem::config::TelemetrySnapshot tlm = build_telemetry();
   caps.peer_status = tlm.has_peer_status ? tlm.peer_status : nullptr;
+#if TANDEM_CAP_BLE
+  if (g_mode == StickTransportMode::BleHid) {
+    caps.ble_mtu = g_ble_transport.negotiated_mtu();
+  }
+#endif
 
   uint8_t axes_mask = 0;
   for (uint8_t i = 0; i < tandem::kMaxAxes; ++i) {
@@ -347,8 +366,18 @@ tandem::config::DeviceCapabilities build_capabilities() noexcept {
   return caps;
 }
 
+uint32_t mode_switch_flush_delay_ms(ConfigChannel ch, bool reboot_required) noexcept {
+  if (ch == ConfigChannel::Ble || ch == ConfigChannel::BleWebHid) {
+    return 250U;
+  }
+  if (ch == ConfigChannel::UsbWebHid || reboot_required) {
+    return 50U;
+  }
+  return 0U;
+}
+
 void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel::Serial, uint8_t seq = 0) noexcept {
-#if !TANDEM_CAP_NATIVE_USB
+#if !TANDEM_CAP_NATIVE_USB && !TANDEM_CAP_BLE
   (void)seq;
 #endif
   struct CallbackContext {
@@ -359,14 +388,20 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
   cbs.ctx = &cb_ctx;
   cbs.on_live_changed = [](void* ctx, bool enabled) {
     const auto ch = (ctx != nullptr) ? static_cast<const CallbackContext*>(ctx)->channel : ConfigChannel::Serial;
+    const uint32_t now = millis();
     if (ch == ConfigChannel::Ble) {
       g_live_ble = enabled;
-    } else if (ch == ConfigChannel::WebHid) {
+      g_last_live_ms = now;
+    } else if (ch == ConfigChannel::UsbWebHid) {
       g_live_webhid = enabled;
+      g_last_live_ms = now;
+    } else if (ch == ConfigChannel::BleWebHid) {
+      g_live_ble_webhid = enabled;
+      g_last_ble_live_ms = now;
     } else {
       g_live_serial = enabled;
+      g_last_live_ms = now;
     }
-    g_last_live_ms = millis();
   };
   cbs.on_save = [](void*) -> bool { return tandem::hal::save_stick_config(g_input_config) && tandem::hal::save_device_settings(g_device_settings); };
   cbs.on_reset = [](void* ctx, bool& reboot_required) -> bool {
@@ -380,8 +415,7 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
     set_stick_role(defaults.stick_id, false);
     if (g_mode != defaults.transport_mode && ch != ConfigChannel::Ble) {
       reboot_required = mode_switch_requires_reboot(defaults.transport_mode);
-      const uint32_t delay_ms = (ch == ConfigChannel::WebHid || reboot_required) ? 50U : 0U;
-      schedule_mode_switch(defaults.transport_mode, false, delay_ms);
+      schedule_mode_switch(defaults.transport_mode, false, mode_switch_flush_delay_ms(ch, reboot_required));
     }
     return cfg_reset_ok && dev_reset_ok;
   };
@@ -398,13 +432,7 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
     g_device_settings = next;
     reboot_required = mode_switch_requires_reboot(mode);
     if (mode != g_mode) {
-      uint32_t delay_ms = 0U;
-      if (ch == ConfigChannel::Ble) {
-        delay_ms = 250U;
-      } else if (ch == ConfigChannel::WebHid || reboot_required) {
-        delay_ms = 50U;
-      }
-      schedule_mode_switch(mode, false, delay_ms);
+      schedule_mode_switch(mode, false, mode_switch_flush_delay_ms(ch, reboot_required));
     }
     return true;
   };
@@ -421,9 +449,13 @@ void handle_config_line(const char* line, ConfigChannel channel = ConfigChannel:
 #if TANDEM_CAP_BLE
       g_ble_config_transport.send_response(resp, n);
 #endif
-    } else if (channel == ConfigChannel::WebHid) {
+    } else if (channel == ConfigChannel::UsbWebHid) {
 #if TANDEM_CAP_NATIVE_USB
       g_usb_transport.send_config_response(seq, resp, n);
+#endif
+    } else if (channel == ConfigChannel::BleWebHid) {
+#if TANDEM_CAP_BLE
+      g_ble_transport.send_config_response(seq, resp, n);
 #endif
     } else {
       Serial.print(resp);
@@ -498,8 +530,18 @@ void poll_controls(uint32_t now_ms) noexcept {
   }
 #endif
 
+#if TANDEM_CAP_BLE
+  if (g_mode == StickTransportMode::BleHid) {
+    if (g_ble_transport.consume_config_heartbeat()) {
+      g_ble_webhid_last_rx_ms = now_ms;
+    }
+    g_ble_transport.drain_config_commands(
+        [](const char* hid_cmd, uint8_t hid_seq) { handle_config_line(hid_cmd, ConfigChannel::BleWebHid, hid_seq); });
+  }
+#endif
+
 #if TANDEM_CAP_NATIVE_USB
-  g_usb_transport.drain_config_commands([](const char* hid_cmd, uint8_t hid_seq) { handle_config_line(hid_cmd, ConfigChannel::WebHid, hid_seq); });
+  g_usb_transport.drain_config_commands([](const char* hid_cmd, uint8_t hid_seq) { handle_config_line(hid_cmd, ConfigChannel::UsbWebHid, hid_seq); });
 #endif
 
   const tandem::hal::ButtonEvent boot_ev = g_boot_button.poll(now_ms);
@@ -684,6 +726,12 @@ void loop() {
     g_live_ble = false;
   }
   ble_live_active = g_live_ble;
+
+  if (g_live_ble_webhid && (g_mode != StickTransportMode::BleHid || !g_ble_transport.connected() ||
+                            static_cast<uint32_t>(now_ms - g_ble_webhid_last_rx_ms) >= kBleWebHidHeartbeatTimeoutMs)) {
+    g_live_ble_webhid = false;
+    g_ble_transport.reset_config_tx();
+  }
 #endif
 
   bool webhid_live_active = false;
@@ -716,6 +764,25 @@ void loop() {
     g_last_status_ms = now_ms;
     print_status(now_ms);
   }
+
+#if TANDEM_CAP_BLE
+  const uint32_t ble_live_interval_ms = g_ble_transport.config_single_chunk_live() ? kLiveStreamIntervalMs : kBleWebHidLiveLowMtuIntervalMs;
+  if (g_live_ble_webhid && static_cast<uint32_t>(now_ms - g_last_ble_live_ms) >= ble_live_interval_ms) {
+    g_last_ble_live_ms = now_ms;
+    uint8_t bin[tandem::config::kHidLiveBinaryBytes]{};
+    const size_t n = tandem::config::encode_hid_live_binary(g_last_raw, g_last_state, g_synthetic_enabled, build_telemetry(), bin, sizeof(bin));
+    if (n > 0) {
+      g_ble_transport.send_config_live(bin, n);
+    }
+  }
+  if (g_mode == StickTransportMode::BleHid) {
+    bool ble_webhid_stalled = false;
+    g_ble_transport.poll_config_tx(now_ms, ble_webhid_stalled);
+    if (ble_webhid_stalled) {
+      g_live_ble_webhid = false;
+    }
+  }
+#endif
 
 #if TANDEM_CAP_NATIVE_USB
   bool webhid_stalled = false;

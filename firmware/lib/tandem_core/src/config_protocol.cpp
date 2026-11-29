@@ -225,6 +225,11 @@ size_t format_caps_response(const DeviceCapabilities& caps, char* out, size_t ou
       return 0;
     }
   }
+  if (caps.ble_mtu > 0U) {
+    if (!append_fmt(out, out_size, pos, ",\"mtu\":%u", static_cast<unsigned>(caps.ble_mtu))) {
+      return 0;
+    }
+  }
   if (!append_fmt(out, out_size, pos, "}\n")) {
     return 0;
   }

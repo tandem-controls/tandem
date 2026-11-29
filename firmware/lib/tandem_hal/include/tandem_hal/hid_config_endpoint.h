@@ -4,6 +4,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -52,10 +53,13 @@ class HidConfigEndpoint {
 
   bool enqueue_response(uint8_t seq, const char* data, size_t len) noexcept;
   bool enqueue_live(const char* data, size_t len) noexcept;
+  bool enqueue_live(const uint8_t* data, size_t len) noexcept;
 
   /// Sends at most one pending TX chunk; resets TX queue and sets `stalled_out` on timeout.
   bool poll_tx(uint32_t now_ms, SendChunkFn send_fn, void* ctx, bool& stalled_out) noexcept;
+  bool set_report_bytes(size_t report_bytes) noexcept;
   bool has_tx_pending() const noexcept { return tx_queue_.has_pending(); }
+  bool consume_heartbeat() noexcept { return heartbeat_seen_.exchange(false, std::memory_order_acq_rel); }
   void reset_tx() noexcept;
 
  private:
@@ -75,6 +79,7 @@ class HidConfigEndpoint {
   size_t cmd_count_{0U};
 
   tandem::config::HidConfigTxQueue tx_queue_;
+  std::atomic<bool> heartbeat_seen_{false};
   uint32_t tx_pending_since_ms_{0U};
   bool tx_pending_since_valid_{false};
 };

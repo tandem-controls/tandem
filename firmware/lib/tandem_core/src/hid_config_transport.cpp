@@ -10,7 +10,7 @@ namespace {
 
 bool is_valid_msg_type(uint8_t raw) noexcept {
   return raw == static_cast<uint8_t>(HidConfigMsgType::Command) || raw == static_cast<uint8_t>(HidConfigMsgType::Response) ||
-         raw == static_cast<uint8_t>(HidConfigMsgType::Live);
+         raw == static_cast<uint8_t>(HidConfigMsgType::Live) || raw == static_cast<uint8_t>(HidConfigMsgType::Heartbeat);
 }
 
 bool is_valid_report_bytes(size_t report_bytes) noexcept {
@@ -26,7 +26,84 @@ uint16_t read_u16_le(const uint8_t* src) noexcept {
   return static_cast<uint16_t>(static_cast<uint16_t>(src[0]) | (static_cast<uint16_t>(src[1]) << 8U));
 }
 
+void write_u32_le(uint8_t* dst, uint32_t val) noexcept {
+  dst[0] = static_cast<uint8_t>(val & 0xFFU);
+  dst[1] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+  dst[2] = static_cast<uint8_t>((val >> 16U) & 0xFFU);
+  dst[3] = static_cast<uint8_t>((val >> 24U) & 0xFFU);
+}
+
+uint16_t clamp_raw_u16(int32_t value) noexcept {
+  if (value <= 0) {
+    return 0U;
+  }
+  if (value >= 65535) {
+    return 65535U;
+  }
+  return static_cast<uint16_t>(value);
+}
+
+int16_t clamp_axis_i16(int16_t value) noexcept {
+  if (value < kAxisMin) {
+    return kAxisMin;
+  }
+  if (value > kAxisMax) {
+    return kAxisMax;
+  }
+  return value;
+}
+
 }  // namespace
+
+size_t encode_hid_live_binary(const RawStickInput& raw, const StickState& state, bool synthetic, const TelemetrySnapshot& tlm, uint8_t* out,
+                              size_t out_len) noexcept {
+  if (out == nullptr || out_len < kHidLiveBinaryBytes) {
+    return 0U;
+  }
+
+  std::memset(out, 0, kHidLiveBinaryBytes);
+  out[0] = kHidLiveBinaryMagic;
+  out[1] = kHidLiveBinaryVersion;
+
+  size_t pos = 2U;
+  for (uint8_t i = 0; i < kMaxAxes; ++i) {
+    write_u16_le(&out[pos], clamp_raw_u16(raw.axes[i]));
+    pos += 2U;
+  }
+  for (uint8_t i = 0; i < kMaxAxes; ++i) {
+    write_u16_le(&out[pos], static_cast<uint16_t>(clamp_axis_i16(state.axes[i])));
+    pos += 2U;
+  }
+  write_u32_le(&out[pos], state.buttons);
+  pos += 4U;
+
+  out[pos++] = (state.hat <= kHidHatMax) ? state.hat : kHatCentered;
+
+  uint8_t flags = synthetic ? kHidLiveFlagSynthetic : 0U;
+  if (tlm.has_sample_hz) {
+    flags |= kHidLiveFlagHasSampleHz;
+  }
+  if (tlm.has_tx_hz) {
+    flags |= kHidLiveFlagHasTxHz;
+  }
+  if (tlm.has_failsafe) {
+    flags |= kHidLiveFlagHasFailsafe;
+    if (tlm.failsafe_active) {
+      flags |= kHidLiveFlagFailsafeActive;
+    }
+  }
+  if (tlm.has_battery_pct) {
+    flags |= kHidLiveFlagHasBatteryPct;
+  }
+  out[pos++] = flags;
+
+  write_u16_le(&out[pos], tlm.has_sample_hz ? tlm.sample_hz : 0U);
+  pos += 2U;
+  write_u16_le(&out[pos], tlm.has_tx_hz ? tlm.tx_hz : 0U);
+  pos += 2U;
+  out[pos++] = tlm.has_battery_pct ? tlm.battery_pct : 0U;
+  return pos;
+}
 
 bool HidConfigChunkEncoder::begin(HidConfigMsgType type, uint8_t seq, const uint8_t* payload, size_t payload_len, size_t report_bytes) noexcept {
   reset();
@@ -283,6 +360,10 @@ bool HidConfigTxQueue::enqueue_live(const char* data, size_t len) noexcept {
   live_len_ = len;
   has_live_ = true;
   return true;
+}
+
+bool HidConfigTxQueue::enqueue_live(const uint8_t* data, size_t len) noexcept {
+  return enqueue_live(reinterpret_cast<const char*>(data), len);
 }
 
 bool HidConfigTxQueue::start_next_message() noexcept {

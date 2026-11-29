@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "tandem/config_protocol.h"
+#include "tandem/hid_report.h"
 
 namespace tandem::config {
 
@@ -20,8 +21,21 @@ inline constexpr uint8_t kHidConfigUsageInput = 0x01U;
 inline constexpr uint8_t kHidConfigUsageOutput = 0x02U;
 
 inline constexpr uint8_t kHidReportIdConfigUsb = 3U;
+inline constexpr uint8_t kHidReportIdConfigBle = 3U;
 inline constexpr size_t kHidConfigUsbReportBytes = 63U;
-inline constexpr size_t kHidConfigBleReportBytes = 20U;
+inline constexpr size_t kHidConfigBleReportBytes = kHidConfigUsbReportBytes;
+inline constexpr size_t kHidConfigBleMinReportBytes = 20U;
+
+// Compact binary live telemetry frame for bandwidth-constrained links (BLE HOGP WebHID).
+inline constexpr uint8_t kHidLiveBinaryMagic = 0xB1U;
+inline constexpr uint8_t kHidLiveBinaryVersion = 1U;
+inline constexpr size_t kHidLiveBinaryBytes = 45U;
+inline constexpr uint8_t kHidLiveFlagSynthetic = 1U << 0;
+inline constexpr uint8_t kHidLiveFlagHasSampleHz = 1U << 1;
+inline constexpr uint8_t kHidLiveFlagHasTxHz = 1U << 2;
+inline constexpr uint8_t kHidLiveFlagHasFailsafe = 1U << 3;
+inline constexpr uint8_t kHidLiveFlagFailsafeActive = 1U << 4;
+inline constexpr uint8_t kHidLiveFlagHasBatteryPct = 1U << 5;
 
 inline constexpr uint8_t kHidConfigFrameMagic = 0x54U;  // 'T'
 inline constexpr uint8_t kHidConfigFrameVersion = 1U;
@@ -41,6 +55,7 @@ enum class HidConfigMsgType : uint8_t {
   Command = 1U,
   Response = 2U,
   Live = 3U,
+  Heartbeat = 4U,
 };
 
 struct HidConfigReportDescriptor {
@@ -96,6 +111,28 @@ constexpr HidConfigReportDescriptor make_hid_config_report_descriptor(uint8_t re
 
 inline constexpr HidConfigReportDescriptor kHidConfigUsbReportDescriptor =
     make_hid_config_report_descriptor(kHidReportIdConfigUsb, static_cast<uint8_t>(kHidConfigUsbReportBytes));
+inline constexpr HidConfigReportDescriptor kHidConfigBleReportDescriptor =
+    make_hid_config_report_descriptor(kHidReportIdConfigBle, static_cast<uint8_t>(kHidConfigBleReportBytes));
+
+/// Clamps a negotiated BLE ATT MTU to a safe HID config chunk payload size (`[20, 63]` bytes).
+constexpr size_t clamp_ble_hid_config_report_bytes(uint16_t peer_mtu) noexcept {
+  if (peer_mtu <= 3U) {
+    return kHidConfigBleMinReportBytes;
+  }
+  const size_t max_notify = static_cast<size_t>(peer_mtu - 3U);
+  if (max_notify < kHidConfigBleMinReportBytes) {
+    return kHidConfigBleMinReportBytes;
+  }
+  if (max_notify > kHidConfigBleReportBytes) {
+    return kHidConfigBleReportBytes;
+  }
+  return max_notify;
+}
+
+/// Encodes stick state + telemetry into a compact 45-byte little-endian binary live frame.
+/// Returns `kHidLiveBinaryBytes` (45) on success, or 0 if `out` is null or too small.
+size_t encode_hid_live_binary(const RawStickInput& raw, const StickState& state, bool synthetic, const TelemetrySnapshot& tlm, uint8_t* out,
+                              size_t out_len) noexcept;
 
 /// Splits an arbitrary config command/response/live frame into fixed-size zero-padded
 /// HID chunks with sequence numbering and per-chunk CRC-16/CCITT-FALSE integrity checks.
@@ -190,8 +227,9 @@ class HidConfigTxQueue {
   /// Enqueues a response frame (`@TANDEM ...\n`), replacing any queued unsent response.
   bool enqueue_response(uint8_t seq, const char* data, size_t len) noexcept;
 
-  /// Enqueues a live telemetry frame (`@TANDEM ...\n`), coalescing to the latest sample.
+  /// Enqueues a live telemetry frame (`@TANDEM ...\n` or compact binary), coalescing to the latest sample.
   bool enqueue_live(const char* data, size_t len) noexcept;
+  bool enqueue_live(const uint8_t* data, size_t len) noexcept;
 
   /// Returns a stable pointer to the current chunk until `consume_chunk()` or `reset()`.
   bool peek_chunk(const uint8_t*& data_out, size_t& len_out) noexcept;

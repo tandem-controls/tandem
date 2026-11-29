@@ -25,9 +25,9 @@ namespace tandem::stick {
 namespace {
 
 constexpr const char* kDeviceNamePrefix = "TANDEM-BLE";
-constexpr size_t kMaxDeviceNameBytes = 32;
 constexpr const char* kManufacturer = "T.A.N.D.E.M.";
-constexpr uint16_t kBleMtuBytes = 64;
+constexpr uint16_t kBleMtuBytes = 128;
+constexpr uint16_t kBleDefaultMtuBytes = 23;
 constexpr int64_t kBleHidKeepaliveUs = 250000;      // 250 ms keepalive when idle
 constexpr int64_t kConnParamsDelayUs = 1500000;     // Defer 1.5 s so SMP pairing & HOGP discovery finish first
 constexpr uint16_t kConnIntervalMinUnits = 0x000C;  // 12 * 1.25 ms = 15.0 ms
@@ -37,6 +37,8 @@ constexpr uint16_t kConnTimeoutUnits = 400;            // 400 * 10 ms = 4000 ms
 constexpr double kBleConnIntervalStepMs = 1.25;        // BLE spec conn_interval unit = 1.25 ms
 constexpr uint16_t kMinPreferredIntervalUnits = 0x06;  // 6 * 1.25 ms = 7.5 ms
 constexpr uint8_t kInitialBatteryPercent = 100;
+constexpr uint32_t kBleConfigTxIntervalMs = 12U;  // Pace multi-chunk WebHID notifications alongside 50 Hz HID reports
+constexpr size_t kCombinedReportMapBytes = tandem::kHidJoystickReportDescriptorBytes + tandem::config::kHidConfigReportDescriptorBytes;
 
 struct ConnParamsState {
   int64_t connect_time_us{0};
@@ -102,15 +104,62 @@ class ServerCallbacks final : public BLEServerCallbacks {
   void onDisconnect(BLEServer*) override { BleHidTransport::on_disconnect_cb(); }
 };
 
+bool g_last_notify_ok = false;
+
+class ConfigInCallbacks final : public BLECharacteristicCallbacks {
+ public:
+  void onStatus(BLECharacteristic*, Status s, uint32_t) override { g_last_notify_ok = (s == Status::SUCCESS_NOTIFY); }
+};
+
+class ConfigOutCallbacks final : public BLECharacteristicCallbacks {
+ public:
+  void onWrite(BLECharacteristic* characteristic) override {
+    if (characteristic == nullptr) {
+      return;
+    }
+    // Use binary-safe getData()/getLength() instead of getValue() (Arduino String truncates at 0x00).
+    const uint8_t* data = characteristic->getData();
+    const size_t len = characteristic->getLength();
+    if (data != nullptr && len > 0U) {
+      BleHidTransport::on_config_write_cb(data, len);
+    }
+  }
+};
+
 ServerCallbacks g_server_callbacks;
+ConfigInCallbacks g_config_in_callbacks;
+ConfigOutCallbacks g_config_out_callbacks;
 BLEHIDDevice* g_hid = nullptr;
 BLECharacteristic* g_input_report = nullptr;
-uint8_t g_report_map[tandem::kHidJoystickReportDescriptorBytes]{};
+BLECharacteristic* g_config_in_report = nullptr;
+BLECharacteristic* g_config_out_report = nullptr;
+uint8_t g_report_map[kCombinedReportMapBytes]{};
+
+void cleanup_ble_init_failure() noexcept {
+  delete g_hid;
+  g_hid = nullptr;
+  g_input_report = nullptr;
+  g_config_in_report = nullptr;
+  g_config_out_report = nullptr;
+  BLEDevice::deinit(false);
+}
+
+bool send_ble_config_chunk(void* ctx, const uint8_t* data, size_t len) noexcept {
+  auto* self = static_cast<BleHidTransport*>(ctx);
+  if (self == nullptr || !self->connected() || g_config_in_report == nullptr || data == nullptr || len == 0U) {
+    return false;
+  }
+  g_last_notify_ok = false;
+  g_config_in_report->setValue(const_cast<uint8_t*>(data), len);
+  g_config_in_report->notify();
+  return g_last_notify_ok;
+}
 
 }  // namespace
 
 std::atomic<bool> BleHidTransport::ble_connected_{false};
 std::atomic<bool> BleHidTransport::ble_restart_adv_{false};
+BleHidTransport* BleHidTransport::active_instance_ = nullptr;
 
 void BleHidTransport::on_connect_cb() noexcept {
   portENTER_CRITICAL(&g_ble_mux);
@@ -134,6 +183,13 @@ void BleHidTransport::on_disconnect_cb() noexcept {
   g_conn_interval.store(0, std::memory_order_relaxed);
   ble_connected_.store(false, std::memory_order_release);
   ble_restart_adv_.store(true, std::memory_order_release);
+}
+
+void BleHidTransport::on_config_write_cb(const uint8_t* data, size_t len) noexcept {
+  BleHidTransport* self = active_instance_;
+  if (self != nullptr) {
+    self->config_endpoint_.on_rx_chunk(data, len);
+  }
 }
 
 bool BleHidTransport::init_ble_stack() noexcept {
@@ -181,29 +237,40 @@ bool BleHidTransport::init_ble_stack() noexcept {
     return false;
   }
   g_input_report = g_hid->inputReport(tandem::kHidReportIdJoystick);
-  if (g_input_report == nullptr) {
-    delete g_hid;
-    g_hid = nullptr;
-    BLEDevice::deinit(false);
+  g_config_in_report = g_hid->inputReport(tandem::config::kHidReportIdConfigBle);
+  g_config_out_report = g_hid->outputReport(tandem::config::kHidReportIdConfigBle);
+  if (g_input_report == nullptr || g_config_in_report == nullptr || g_config_out_report == nullptr) {
+    cleanup_ble_init_failure();
     return false;
   }
+  g_config_in_report->setCallbacks(&g_config_in_callbacks);
+  g_config_out_report->setCallbacks(&g_config_out_callbacks);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  // Default both input CCCDs to Notify-enabled on boot so bonded Windows reconnects
+  // work even when Windows skips re-writing 0x2902 (explicit client 0x0000 still applies).
+  for (BLECharacteristic* ch : {g_input_report, g_config_in_report}) {
+    auto* cccd = static_cast<BLE2902*>(ch->getDescriptorByUUID(static_cast<uint16_t>(0x2902)));
+    if (cccd != nullptr) {
+      cccd->setNotifications(true);
+    }
+  }
+#endif
 
   g_hid->manufacturer()->setValue(kManufacturer);
   g_hid->pnp(0x02, 0xE502, 0xA111, 0x0100);
   g_hid->hidInfo(0x00, 0x01);
 
   std::memcpy(g_report_map, tandem::kHidJoystickReportDescriptor, tandem::kHidJoystickReportDescriptorBytes);
-  g_hid->reportMap(g_report_map, static_cast<uint16_t>(tandem::kHidJoystickReportDescriptorBytes));
+  std::memcpy(g_report_map + tandem::kHidJoystickReportDescriptorBytes, tandem::config::kHidConfigBleReportDescriptor.bytes,
+              tandem::config::kHidConfigReportDescriptorBytes);
+  g_hid->reportMap(g_report_map, static_cast<uint16_t>(kCombinedReportMapBytes));
 
   g_hid->startServices();
   g_hid->setBatteryLevel(kInitialBatteryPercent);
 
   BLEAdvertising* advertising = BLEDevice::getAdvertising();
   if (advertising == nullptr) {
-    delete g_hid;
-    g_hid = nullptr;
-    g_input_report = nullptr;
-    BLEDevice::deinit(false);
+    cleanup_ble_init_failure();
     return false;
   }
   advertising->setAppearance(HID_JOYSTICK);
@@ -220,13 +287,16 @@ bool BleHidTransport::start() noexcept {
     return true;
   }
 
+  active_instance_ = this;
   ble_connected_.store(false, std::memory_order_release);
   ble_restart_adv_.store(false, std::memory_order_release);
   g_conn_interval.store(0, std::memory_order_relaxed);
   has_last_report_ = false;
   last_notify_us_ = 0;
+  reset_config_state();
 
   if (!init_ble_stack()) {
+    active_instance_ = nullptr;
     return false;
   }
 
@@ -239,6 +309,7 @@ void BleHidTransport::stop() noexcept {
   if (!active_) {
     return;
   }
+  active_instance_ = nullptr;
   BLEAdvertising* advertising = BLEDevice::getAdvertising();
   if (advertising != nullptr) {
     advertising->stop();
@@ -251,6 +322,8 @@ void BleHidTransport::stop() noexcept {
     delete g_hid;
     g_hid = nullptr;
     g_input_report = nullptr;
+    g_config_in_report = nullptr;
+    g_config_out_report = nullptr;
     BLEDevice::deinit(false);
     BLESecurity::signalAuthenticationComplete();
     BLESecurity::resetSecurity();
@@ -264,6 +337,7 @@ void BleHidTransport::stop() noexcept {
   ble_restart_adv_.store(false, std::memory_order_release);
   has_last_report_ = false;
   last_notify_us_ = 0;
+  reset_config_state();
   active_ = false;
 }
 
@@ -274,7 +348,13 @@ void BleHidTransport::poll() noexcept {
   if (!connected()) {
     has_last_report_ = false;
     last_notify_us_ = 0;
+    if (active_config_tx_bytes_ != tandem::config::kHidConfigBleMinReportBytes || negotiated_mtu_ != kBleDefaultMtuBytes) {
+      reset_config_state();
+    } else {
+      config_endpoint_.reset_tx();
+    }
   } else {
+    sync_config_tx_report_bytes();
     const int64_t now_us = esp_timer_get_time();
     bool send_req = false;
     bool log_update = false;
@@ -342,13 +422,64 @@ bool BleHidTransport::send(tandem::StickId, const tandem::StickState& state) noe
   return true;
 }
 
+void BleHidTransport::reset_config_state() noexcept {
+  last_config_tx_ms_ = 0;
+  negotiated_mtu_ = kBleDefaultMtuBytes;
+  active_config_tx_bytes_ = tandem::config::kHidConfigBleMinReportBytes;
+  config_endpoint_.set_report_bytes(active_config_tx_bytes_);
+}
+
+void BleHidTransport::sync_config_tx_report_bytes() noexcept {
+  if (!connected()) {
+    return;
+  }
+  BLEServer* server = BLEDevice::getServer();
+  const uint16_t peer_mtu = (server != nullptr) ? server->getPeerMTU(server->getConnId()) : kBleDefaultMtuBytes;
+  negotiated_mtu_ = (peer_mtu >= kBleDefaultMtuBytes) ? peer_mtu : kBleDefaultMtuBytes;
+  const size_t desired_tx_bytes = tandem::config::clamp_ble_hid_config_report_bytes(negotiated_mtu_);
+  if (desired_tx_bytes != active_config_tx_bytes_ && !config_endpoint_.has_tx_pending()) {
+    active_config_tx_bytes_ = desired_tx_bytes;
+    config_endpoint_.set_report_bytes(active_config_tx_bytes_);
+    Serial.printf("[ble_hid] config tx_bytes=%u (mtu=%u)\n", static_cast<unsigned>(active_config_tx_bytes_), static_cast<unsigned>(negotiated_mtu_));
+  }
+}
+
+bool BleHidTransport::send_config_response(uint8_t seq, const char* data, size_t len) noexcept {
+  return config_endpoint_.enqueue_response(seq, data, len);
+}
+
+bool BleHidTransport::send_config_live(const uint8_t* data, size_t len) noexcept {
+  return config_endpoint_.enqueue_live(data, len);
+}
+
+bool BleHidTransport::poll_config_tx(uint32_t now_ms, bool& stalled_out) noexcept {
+  stalled_out = false;
+  if (!connected() || g_config_in_report == nullptr) {
+    config_endpoint_.reset_tx();
+    return false;
+  }
+  if (static_cast<uint32_t>(now_ms - last_config_tx_ms_) < kBleConfigTxIntervalMs) {
+    return false;
+  }
+  if (config_endpoint_.poll_tx(now_ms, send_ble_config_chunk, this, stalled_out)) {
+    last_config_tx_ms_ = now_ms;
+    return true;
+  }
+  return false;
+}
+
+void BleHidTransport::reset_config_tx() noexcept {
+  config_endpoint_.reset_tx();
+}
+
 void BleHidTransport::fill_telemetry(tandem::config::TelemetrySnapshot& out) const noexcept {
   out.has_peer_status = true;
   out.peer_status = connected() ? "BLE_CONN" : "BLE_ADV";
 }
 
 void BleHidTransport::format_stats(char* out, size_t out_len) const noexcept {
-  std::snprintf(out, out_len, "conn=%d ci=%u sent=%lu", connected() ? 1 : 0, static_cast<unsigned>(g_conn_interval.load(std::memory_order_relaxed)),
+  std::snprintf(out, out_len, "conn=%d ci=%u mtu=%u sent=%lu", connected() ? 1 : 0,
+                static_cast<unsigned>(g_conn_interval.load(std::memory_order_relaxed)), static_cast<unsigned>(negotiated_mtu_),
                 static_cast<unsigned long>(sent_));
 }
 

@@ -87,8 +87,7 @@ void round_trip_message(HidConfigMsgType type, uint8_t seq, const std::string& p
 
 void test_descriptor_builder_usb_and_ble() {
   verify_descriptor(kHidConfigUsbReportDescriptor, kHidReportIdConfigUsb, static_cast<uint8_t>(kHidConfigUsbReportBytes));
-  const auto ble_desc = make_hid_config_report_descriptor(2U, static_cast<uint8_t>(kHidConfigBleReportBytes));
-  verify_descriptor(ble_desc, 2U, static_cast<uint8_t>(kHidConfigBleReportBytes));
+  verify_descriptor(kHidConfigBleReportDescriptor, kHidReportIdConfigBle, static_cast<uint8_t>(kHidConfigBleReportBytes));
 }
 
 void test_round_trip_single_zero_and_multichunk_usb_and_ble() {
@@ -268,12 +267,12 @@ void test_tx_queue_priority_retries_and_ble_sizing() {
   TEST_ASSERT_FALSE(tx.has_pending());
   TEST_ASSERT_FALSE(tx.peek_chunk(ptr1, len1));
 
-  // Verify BLE 20-byte multi-chunk TX queue drain + reset().
-  TEST_ASSERT_TRUE(tx.set_report_bytes(kHidConfigBleReportBytes));
+  // Verify BLE 20-byte fallback multi-chunk TX queue drain + reset().
+  TEST_ASSERT_TRUE(tx.set_report_bytes(kHidConfigBleMinReportBytes));
   TEST_ASSERT_TRUE(tx.enqueue_response(25U, resp1.data(), resp1.size()));
   bool got_msg = false;
   while (tx.peek_chunk(ptr1, len1)) {
-    TEST_ASSERT_EQUAL_UINT32(kHidConfigBleReportBytes, static_cast<uint32_t>(len1));
+    TEST_ASSERT_EQUAL_UINT32(kHidConfigBleMinReportBytes, static_cast<uint32_t>(len1));
     const auto res = rx.push_chunk(ptr1, len1, view);
     tx.consume_chunk();
     if (res == HidConfigReassembler::FeedResult::MessageReady) {
@@ -292,6 +291,137 @@ void test_tx_queue_priority_retries_and_ble_sizing() {
   TEST_ASSERT_FALSE(tx.has_pending());
 }
 
+void test_binary_live_codec_and_ble_chunking() {
+  tandem::RawStickInput raw{};
+  raw.axes[0] = -10;
+  raw.axes[1] = 2048;
+  raw.axes[2] = 4095;
+  raw.axes[3] = 70000;
+
+  tandem::StickState state = tandem::make_centered_state(tandem::kStateFlagConnected);
+  state.axes[0] = INT16_MIN;  // Must clamp to kAxisMin (-32767)
+  state.axes[1] = -1234;
+  state.axes[2] = 0;
+  state.axes[3] = tandem::kAxisMax;
+  state.buttons = 0xA55A1234UL;
+  state.hat = 6U;
+
+  TelemetrySnapshot tlm{};
+  tlm.has_sample_hz = true;
+  tlm.sample_hz = 250U;
+  tlm.has_tx_hz = true;
+  tlm.tx_hz = 50U;
+  tlm.has_failsafe = true;
+  tlm.failsafe_active = true;
+  tlm.has_battery_pct = true;
+  tlm.battery_pct = 87U;
+
+  uint8_t short_buf[kHidLiveBinaryBytes - 1U]{};
+  TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(encode_hid_live_binary(raw, state, true, tlm, nullptr, kHidLiveBinaryBytes)));
+  TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(encode_hid_live_binary(raw, state, true, tlm, short_buf, sizeof(short_buf))));
+
+  uint8_t bin[kHidLiveBinaryBytes]{};
+  TEST_ASSERT_EQUAL_UINT32(kHidLiveBinaryBytes, static_cast<uint32_t>(encode_hid_live_binary(raw, state, true, tlm, bin, sizeof(bin))));
+
+  // Round-trip directly AND via 63-byte (single chunk!) and 20-byte fallback BLE HID TX queue + reassembler.
+  HidConfigTxQueue tx_63(kHidConfigBleReportBytes);
+  TEST_ASSERT_TRUE(tx_63.enqueue_live(bin, sizeof(bin)));
+  FixedHidConfigReassembler<kMaxResponseLength> rx_63;
+  HidConfigMessageView view_63{};
+  const uint8_t* ptr_63 = nullptr;
+  size_t len_63 = 0;
+  TEST_ASSERT_TRUE(tx_63.peek_chunk(ptr_63, len_63));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleReportBytes, static_cast<uint32_t>(len_63));
+  TEST_ASSERT_EQUAL(HidConfigReassembler::FeedResult::MessageReady, rx_63.push_chunk(ptr_63, len_63, view_63));
+  tx_63.consume_chunk();
+  TEST_ASSERT_FALSE(tx_63.has_pending());
+  TEST_ASSERT_EQUAL(HidConfigMsgType::Live, view_63.type);
+  TEST_ASSERT_EQUAL_UINT32(kHidLiveBinaryBytes, static_cast<uint32_t>(view_63.len));
+  TEST_ASSERT_EQUAL_INT(0, std::memcmp(bin, view_63.data, kHidLiveBinaryBytes));
+
+  HidConfigTxQueue tx(kHidConfigBleMinReportBytes);
+  TEST_ASSERT_TRUE(tx.enqueue_live(bin, sizeof(bin)));
+
+  FixedHidConfigReassembler<kMaxResponseLength> rx;
+  HidConfigMessageView view{};
+  const uint8_t* ptr = nullptr;
+  size_t len = 0;
+  size_t chunks = 0;
+  bool got_msg = false;
+  while (tx.peek_chunk(ptr, len)) {
+    TEST_ASSERT_EQUAL_UINT32(kHidConfigBleMinReportBytes, static_cast<uint32_t>(len));
+    const auto res = rx.push_chunk(ptr, len, view);
+    tx.consume_chunk();
+    ++chunks;
+    if (res == HidConfigReassembler::FeedResult::MessageReady) {
+      got_msg = true;
+    } else {
+      TEST_ASSERT_EQUAL(HidConfigReassembler::FeedResult::Incomplete, res);
+    }
+  }
+  TEST_ASSERT_TRUE(got_msg);
+  TEST_ASSERT_EQUAL_UINT32(4U, static_cast<uint32_t>(chunks));
+  TEST_ASSERT_EQUAL(HidConfigMsgType::Live, view.type);
+  TEST_ASSERT_EQUAL_UINT32(kHidLiveBinaryBytes, static_cast<uint32_t>(view.len));
+  TEST_ASSERT_EQUAL_INT(0, std::memcmp(bin, view.data, kHidLiveBinaryBytes));
+
+  // Verify the exact little-endian wire layout consumed by configurator/app.js.
+  const auto le_u16 = [](const uint8_t* p) -> uint16_t { return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8U)); };
+  const auto le_i16 = [&le_u16](const uint8_t* p) -> int16_t { return static_cast<int16_t>(le_u16(p)); };
+  const auto le_u32 = [](const uint8_t* p) -> uint32_t {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U) | (static_cast<uint32_t>(p[2]) << 16U) |
+           (static_cast<uint32_t>(p[3]) << 24U);
+  };
+  const auto* wire = reinterpret_cast<const uint8_t*>(view.data);
+  TEST_ASSERT_EQUAL_UINT8(kHidLiveBinaryMagic, wire[0]);
+  TEST_ASSERT_EQUAL_UINT8(kHidLiveBinaryVersion, wire[1]);
+  TEST_ASSERT_EQUAL_UINT16(0U, le_u16(wire + 2U));
+  TEST_ASSERT_EQUAL_UINT16(2048U, le_u16(wire + 4U));
+  TEST_ASSERT_EQUAL_UINT16(4095U, le_u16(wire + 6U));
+  TEST_ASSERT_EQUAL_UINT16(65535U, le_u16(wire + 8U));
+  TEST_ASSERT_EQUAL_INT16(tandem::kAxisMin, le_i16(wire + 18U));
+  TEST_ASSERT_EQUAL_INT16(-1234, le_i16(wire + 20U));
+  TEST_ASSERT_EQUAL_INT16(0, le_i16(wire + 22U));
+  TEST_ASSERT_EQUAL_INT16(tandem::kAxisMax, le_i16(wire + 24U));
+  TEST_ASSERT_EQUAL_HEX32(0xA55A1234UL, le_u32(wire + 34U));
+  TEST_ASSERT_EQUAL_UINT8(6U, wire[38]);
+  const uint8_t expected_flags = kHidLiveFlagSynthetic | kHidLiveFlagHasSampleHz | kHidLiveFlagHasTxHz | kHidLiveFlagHasFailsafe |
+                                 kHidLiveFlagFailsafeActive | kHidLiveFlagHasBatteryPct;
+  TEST_ASSERT_EQUAL_UINT8(expected_flags, wire[39]);
+  TEST_ASSERT_EQUAL_UINT16(250U, le_u16(wire + 40U));
+  TEST_ASSERT_EQUAL_UINT16(50U, le_u16(wire + 42U));
+  TEST_ASSERT_EQUAL_UINT8(87U, wire[44]);
+
+  state.hat = 12U;
+  TelemetrySnapshot empty_tlm{};
+  TEST_ASSERT_EQUAL_UINT32(kHidLiveBinaryBytes, static_cast<uint32_t>(encode_hid_live_binary(raw, state, false, empty_tlm, bin, sizeof(bin))));
+  TEST_ASSERT_EQUAL_UINT8(tandem::kHatCentered, bin[38]);
+  TEST_ASSERT_EQUAL_UINT8(0U, bin[39]);
+  TEST_ASSERT_EQUAL_UINT16(0U, le_u16(bin + 40U));
+  TEST_ASSERT_EQUAL_UINT16(0U, le_u16(bin + 42U));
+  TEST_ASSERT_EQUAL_UINT8(0U, bin[44]);
+
+  // Single-chunk zero-payload Heartbeat message round-trips in one 20-byte BLE chunk.
+  HidConfigChunkEncoder hb_enc;
+  TEST_ASSERT_TRUE(hb_enc.begin(HidConfigMsgType::Heartbeat, 0U, nullptr, 0U, kHidConfigBleMinReportBytes));
+  uint8_t hb_chunk[kHidConfigBleMinReportBytes]{};
+  TEST_ASSERT_TRUE(hb_enc.next_chunk(hb_chunk, sizeof(hb_chunk)));
+  TEST_ASSERT_FALSE(hb_enc.has_next());
+  TEST_ASSERT_EQUAL(HidConfigReassembler::FeedResult::MessageReady, rx.push_chunk(hb_chunk, sizeof(hb_chunk), view));
+  TEST_ASSERT_EQUAL(HidConfigMsgType::Heartbeat, view.type);
+  TEST_ASSERT_EQUAL_UINT8(0U, view.seq);
+  TEST_ASSERT_EQUAL_UINT32(0U, static_cast<uint32_t>(view.len));
+
+  // MTU clamping bounds for dynamic BLE WebHID report sizing.
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleMinReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(0U)));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleMinReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(3U)));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleMinReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(23U)));
+  TEST_ASSERT_EQUAL_UINT32(37U, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(40U)));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(66U)));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(128U)));
+  TEST_ASSERT_EQUAL_UINT32(kHidConfigBleReportBytes, static_cast<uint32_t>(clamp_ble_hid_config_report_bytes(247U)));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_descriptor_builder_usb_and_ble);
@@ -299,5 +429,6 @@ int main() {
   RUN_TEST(test_encoder_validation_guards);
   RUN_TEST(test_reassembler_error_paths_and_recovery);
   RUN_TEST(test_tx_queue_priority_retries_and_ble_sizing);
+  RUN_TEST(test_binary_live_codec_and_ble_chunking);
   return UNITY_END();
 }

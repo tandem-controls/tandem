@@ -38,6 +38,7 @@ struct DeviceCapabilities {
   const char* fw_version{nullptr};
   const char* git_commit{nullptr};
   const char* peer_status{nullptr};
+  uint16_t ble_mtu{0};
 };
 
 struct TelemetrySnapshot {

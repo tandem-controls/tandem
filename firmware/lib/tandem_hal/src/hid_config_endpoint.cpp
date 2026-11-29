@@ -34,6 +34,9 @@ void HidConfigEndpoint::on_rx_chunk(const uint8_t* data, size_t len) noexcept {
   if (res == tandem::config::HidConfigReassembler::FeedResult::MessageReady) {
     if (view.type == tandem::config::HidConfigMsgType::Command) {
       enqueue_command_locked(view.data, view.seq, false);
+      heartbeat_seen_.store(true, std::memory_order_release);
+    } else if (view.type == tandem::config::HidConfigMsgType::Heartbeat) {
+      heartbeat_seen_.store(true, std::memory_order_release);
     }
   } else if (res == tandem::config::HidConfigReassembler::FeedResult::Overflow) {
     const uint8_t seq = (len >= 4U) ? data[3] : 0U;
@@ -74,6 +77,10 @@ bool HidConfigEndpoint::enqueue_live(const char* data, size_t len) noexcept {
   return tx_queue_.enqueue_live(data, len);
 }
 
+bool HidConfigEndpoint::enqueue_live(const uint8_t* data, size_t len) noexcept {
+  return tx_queue_.enqueue_live(data, len);
+}
+
 bool HidConfigEndpoint::poll_tx(uint32_t now_ms, SendChunkFn send_fn, void* ctx, bool& stalled_out) noexcept {
   stalled_out = false;
   if (!tx_queue_.has_pending()) {
@@ -102,6 +109,11 @@ bool HidConfigEndpoint::poll_tx(uint32_t now_ms, SendChunkFn send_fn, void* ctx,
     stalled_out = true;
   }
   return false;
+}
+
+bool HidConfigEndpoint::set_report_bytes(size_t report_bytes) noexcept {
+  tx_pending_since_valid_ = false;
+  return tx_queue_.set_report_bytes(report_bytes);
 }
 
 void HidConfigEndpoint::reset_tx() noexcept {
