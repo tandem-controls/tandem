@@ -40,3 +40,21 @@ test-results/
 # Python
 __pycache__/
 *.py[cod]
+
+# KiCad lock & backup files
+*.lck
+*.bak
+*.bck
+*_autosave-*
+*_old
+*-backups/
+fp-info-cache
+
+# Temporary / generated manufacturing outputs (keep tagged releases or final zips if desired)
+gerber/
+jlcpcb/
+production/
+*.drl
+*.gbr
+*.pos
+*-pos.csv

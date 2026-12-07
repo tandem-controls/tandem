@@ -1,0 +1,250 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "4532ba91-51af-4198-95b3-e3d807d029e7")
+	(paper "A4")
+	(lib_symbols)
+	(hierarchical_label "A11"
+		(shape output)
+		(at 25.4 20.32 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "07641ed2-893a-4cad-92bb-56ae79b12596")
+	)
+	(hierarchical_label "D4_INT2"
+		(shape bidirectional)
+		(at 25.4 62.23 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "0a494b4f-ce28-4561-90ce-cce95a098f02")
+	)
+	(hierarchical_label "A42"
+		(shape output)
+		(at 25.4 38.1 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "17293604-4a79-451f-b713-5b37a32f3058")
+	)
+	(hierarchical_label "A21"
+		(shape output)
+		(at 25.4 25.4 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "1f148534-97e9-4dc1-9c68-5349041957e4")
+	)
+	(hierarchical_label "A32"
+		(shape output)
+		(at 25.4 33.02 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "204cfeb2-b862-4a15-ac19-43a7a9884238")
+	)
+	(hierarchical_label "D3_INT1"
+		(shape bidirectional)
+		(at 25.4 59.69 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "3211e28e-354a-4f4a-b441-3bb8c7bddfc4")
+	)
+	(hierarchical_label "D6_SCK"
+		(shape bidirectional)
+		(at 25.4 69.85 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "343c5a14-b611-4865-931c-17d1b1ee2d3a")
+	)
+	(hierarchical_label "A12"
+		(shape output)
+		(at 25.4 22.86 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "3e114bb9-058b-4a41-85e8-ae33392ba202")
+	)
+	(hierarchical_label "A41"
+		(shape output)
+		(at 25.4 35.56 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "60feb88c-f766-4565-8314-4ac86f91b8b5")
+	)
+	(hierarchical_label "D10_SC1"
+		(shape bidirectional)
+		(at 25.4 80.01 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "6950fe0d-2bb7-4865-b9ef-32bc52a86075")
+	)
+	(hierarchical_label "IO4"
+		(shape bidirectional)
+		(at 25.4 49.53 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "6cc63ea2-c0fe-4b4d-9317-89004c3fe808")
+	)
+	(hierarchical_label "IO1"
+		(shape bidirectional)
+		(at 25.4 41.91 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "7830b53c-19f4-4514-89b3-90d3775359ae")
+	)
+	(hierarchical_label "D1_SDA"
+		(shape bidirectional)
+		(at 25.4 54.61 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "7a8fd54c-6a96-4e9d-8114-1cd05e86e8c5")
+	)
+	(hierarchical_label "A31"
+		(shape output)
+		(at 25.4 30.48 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "8987a330-f885-4bd0-af3d-29f8a35acc66")
+	)
+	(hierarchical_label "D7_MOSI"
+		(shape bidirectional)
+		(at 25.4 72.39 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "aa46406d-7001-4af3-9e05-6ad38fef5298")
+	)
+	(hierarchical_label "IO3"
+		(shape bidirectional)
+		(at 25.4 46.99 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b080bc00-b78b-47ae-aa0c-f57395770961")
+	)
+	(hierarchical_label "IO2"
+		(shape bidirectional)
+		(at 25.4 44.45 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b38c985f-60be-4ecc-af6f-663d21ad5a32")
+	)
+	(hierarchical_label "D9_CS0"
+		(shape bidirectional)
+		(at 25.4 77.47 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "c74eff12-177f-4d2b-bd0b-f6ebb260e919")
+	)
+	(hierarchical_label "A22"
+		(shape output)
+		(at 25.4 27.94 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "df34f05c-8d64-4a49-baeb-dd8bcbb4b97d")
+	)
+	(hierarchical_label "D4_INT3"
+		(shape bidirectional)
+		(at 25.4 64.77 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "e269736d-dd5b-45a1-8dd5-e2cdd8e05d53")
+	)
+	(hierarchical_label "D8_MISO"
+		(shape bidirectional)
+		(at 25.4 74.93 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "fa74c30b-5198-469a-b605-07fdbdb47f7e")
+	)
+	(hierarchical_label "D2_SCL"
+		(shape bidirectional)
+		(at 25.4 57.15 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "ff428f4b-cf74-40b0-a68a-e7766703c73f")
+	)
+)
